@@ -1,5 +1,6 @@
 import * as React from "react";
 import { fetchEventSource } from "@microsoft/fetch-event-source";
+import { getClientAccessToken } from "@/lib/auth-client";
 import {
   dispatchOrgForbiddenEvent,
   extractOrgForbiddenDetail,
@@ -81,37 +82,24 @@ export interface UseTaskStreamReturn {
 
 const MAX_LOG_LINES = 5000;
 
-declare global {
-  interface Window {
-    Clerk?: {
-      session?: {
-        getToken?: () => Promise<string | null>;
-      };
-    };
-  }
-}
-
 async function resolveBearerToken(
   getToken?: () => Promise<string | null>,
-  authToken?: string
+  authToken?: string,
+  force = false
 ): Promise<string | null> {
   if (getToken) {
     try {
       const t = await getToken();
       if (t) return t;
     } catch {
-      // Fallback to authToken or window.Clerk
+      // Fallback to authToken or BFF token endpoint
     }
   }
   if (authToken) {
     return authToken;
   }
-  if (typeof window !== "undefined" && window.Clerk?.session?.getToken) {
-    try {
-      return await window.Clerk.session.getToken();
-    } catch {
-      return null;
-    }
+  if (typeof window !== "undefined") {
+    return await getClientAccessToken({ force });
   }
   return null;
 }
@@ -200,9 +188,7 @@ export function useTaskStream({
     const streamUrl = `${baseUrl}/api/v1/tasks/${taskId}/events`;
     let cancelled = false;
     const hasAsyncTokenSource =
-      Boolean(getToken) ||
-      (typeof window !== "undefined" &&
-        Boolean(window.Clerk?.session?.getToken));
+      Boolean(getToken) || (!authToken && typeof window !== "undefined");
 
     const openStream = (initialToken: string | null) => {
       if (cancelled || controller.signal.aborted) {
@@ -212,6 +198,7 @@ export function useTaskStream({
       let pendingInitialToken: string | null | undefined = initialToken;
       let terminalStatusReached = false;
       let authRetryCount = 0;
+      let forceNextRefresh = false;
 
       void fetchEventSource(streamUrl, {
         method: "GET",
@@ -227,8 +214,9 @@ export function useTaskStream({
           const freshToken =
             pendingInitialToken !== undefined
               ? pendingInitialToken
-              : await resolveBearerToken(getToken, authToken);
+              : await resolveBearerToken(getToken, authToken, forceNextRefresh);
           pendingInitialToken = undefined;
+          forceNextRefresh = false;
 
           const headers = new Headers(init?.headers);
           if (freshToken) {
@@ -256,6 +244,7 @@ export function useTaskStream({
           if (response.status === 401) {
             if (hasAsyncTokenSource && authRetryCount < 1) {
               authRetryCount += 1;
+              forceNextRefresh = true;
               setIsStreaming(false);
               throw new Error("Authentication token expired; refreshing");
             }
@@ -507,19 +496,43 @@ export function useTaskStream({
     };
   }, [authToken, baseUrl, enabled, getToken, taskId]);
 
-  const intervene = React.useCallback(
-    async (message: string, actionType = "guidance"): Promise<boolean> => {
-      try {
-        const token = await resolveBearerToken(getToken, authToken);
-        const res = await fetch(`${baseUrl}/api/v1/tasks/${taskId}/intervene`, {
+  const fetchMutationWithAuthRetry = React.useCallback(
+    async (path: string, body: unknown): Promise<Response> => {
+      const send = async (token: string | null) =>
+        await fetch(`${baseUrl}${path}`, {
           method: "POST",
           credentials: "include",
           headers: {
             "Content-Type": "application/json",
             ...(token ? { Authorization: `Bearer ${token}` } : {}),
           },
-          body: JSON.stringify({ message, action_type: actionType }),
+          body: JSON.stringify(body),
         });
+
+      const initialToken = await resolveBearerToken(getToken, authToken, false);
+      let res = await send(initialToken);
+      if (res.status === 401 && !authToken) {
+        const refreshedToken = await resolveBearerToken(
+          getToken,
+          authToken,
+          true
+        );
+        if (refreshedToken && refreshedToken !== initialToken) {
+          res = await send(refreshedToken);
+        }
+      }
+      return res;
+    },
+    [authToken, baseUrl, getToken]
+  );
+
+  const intervene = React.useCallback(
+    async (message: string, actionType = "guidance"): Promise<boolean> => {
+      try {
+        const res = await fetchMutationWithAuthRetry(
+          `/api/v1/tasks/${taskId}/intervene`,
+          { message, action_type: actionType }
+        );
         if (res.status === 403 && typeof res.json === "function") {
           try {
             const detail = extractOrgForbiddenDetail(await res.json());
@@ -533,25 +546,16 @@ export function useTaskStream({
         return false;
       }
     },
-    [authToken, baseUrl, getToken, taskId]
+    [fetchMutationWithAuthRetry, taskId]
   );
 
   const respond = React.useCallback(
     async (response: string, selectedOption?: string): Promise<boolean> => {
       try {
-        const token = await resolveBearerToken(getToken, authToken);
-        const res = await fetch(`${baseUrl}/api/v1/tasks/${taskId}/respond`, {
-          method: "POST",
-          credentials: "include",
-          headers: {
-            "Content-Type": "application/json",
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          body: JSON.stringify({
-            response,
-            selected_option: selectedOption,
-          }),
-        });
+        const res = await fetchMutationWithAuthRetry(
+          `/api/v1/tasks/${taskId}/respond`,
+          { response, selected_option: selectedOption }
+        );
         if (res.status === 403 && typeof res.json === "function") {
           try {
             const detail = extractOrgForbiddenDetail(await res.json());
@@ -570,7 +574,7 @@ export function useTaskStream({
         return false;
       }
     },
-    [authToken, baseUrl, getToken, taskId]
+    [fetchMutationWithAuthRetry, taskId]
   );
 
   const decideApproval = React.useCallback(
@@ -580,21 +584,9 @@ export function useTaskStream({
       note?: string
     ): Promise<{ ok: boolean; error?: string }> => {
       try {
-        const token = await resolveBearerToken(getToken, authToken);
-        const res = await fetch(
-          `${baseUrl}/api/v1/tasks/${taskId}/approvals/${approvalId}/decision`,
-          {
-            method: "POST",
-            credentials: "include",
-            headers: {
-              "Content-Type": "application/json",
-              ...(token ? { Authorization: `Bearer ${token}` } : {}),
-            },
-            body: JSON.stringify({
-              decision,
-              note: note?.trim() || undefined,
-            }),
-          }
+        const res = await fetchMutationWithAuthRetry(
+          `/api/v1/tasks/${taskId}/approvals/${approvalId}/decision`,
+          { decision, note: note?.trim() || undefined }
         );
         if (res.status === 403 && typeof res.json === "function") {
           const payload = (await res.json().catch(() => null)) as {
@@ -629,22 +621,16 @@ export function useTaskStream({
         return { ok: false, error: "Unable to reach agent engine." };
       }
     },
-    [authToken, baseUrl, getToken, taskId]
+    [fetchMutationWithAuthRetry, taskId]
   );
 
   const abort = React.useCallback(
     async (reason = "Operator cancelled execution"): Promise<boolean> => {
       try {
-        const token = await resolveBearerToken(getToken, authToken);
-        const res = await fetch(`${baseUrl}/api/v1/tasks/${taskId}/abort`, {
-          method: "POST",
-          credentials: "include",
-          headers: {
-            "Content-Type": "application/json",
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          body: JSON.stringify({ reason }),
-        });
+        const res = await fetchMutationWithAuthRetry(
+          `/api/v1/tasks/${taskId}/abort`,
+          { reason }
+        );
         if (res.status === 403 && typeof res.json === "function") {
           try {
             const detail = extractOrgForbiddenDetail(await res.json());
@@ -663,7 +649,7 @@ export function useTaskStream({
         return false;
       }
     },
-    [authToken, baseUrl, getToken, taskId]
+    [fetchMutationWithAuthRetry, taskId]
   );
 
   return {

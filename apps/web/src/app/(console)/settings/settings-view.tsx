@@ -29,16 +29,21 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { useBreadcrumbs } from "@/components/layout/breadcrumb-context";
 import { toast } from "@/components/ui/sonner";
-import {
-  dispatchOrgForbiddenEvent,
-  extractOrgForbiddenDetail,
-} from "@/lib/org-recovery";
+import { agentFetchJson } from "@/lib/review-api";
 import { OrgReviewGuidelinesCard } from "@/components/settings/org-review-guidelines-card";
+import { ModelProvidersCard } from "@/components/settings/model-providers-card";
+import {
+  OrgIdentityAndDangerPanel,
+  OrgInvitationsPanel,
+  OrgMembersPanel,
+} from "@/components/settings/org-admin-panels";
 
 export interface SettingsViewProps {
   canPersistToApi?: boolean;
+  isAdmin?: boolean;
   getToken?: () => Promise<string | null>;
 }
 
@@ -80,6 +85,7 @@ function formatCents(cents: number): string {
 
 export function SettingsView({
   canPersistToApi = false,
+  isAdmin = true,
   getToken,
 }: SettingsViewProps) {
   const [provider, setProvider] = React.useState("e2b");
@@ -115,60 +121,19 @@ export function SettingsView({
   useBreadcrumbs([{ label: "Settings" }]);
 
   React.useEffect(() => {
-    if (!canPersistToApi) {
+    if (!canPersistToApi || !isAdmin) {
       return;
     }
     let active = true;
-    const baseUrl =
-      process.env.NEXT_PUBLIC_AGENT_API_URL || "http://localhost:8000";
 
     const loadSettingsAndUsage = async () => {
       try {
-        const token = getToken
-          ? await getToken()
-          : typeof window !== "undefined" && window.Clerk?.session?.getToken
-            ? await window.Clerk.session.getToken()
-            : null;
-        if (!token) {
-          return;
-        }
-        const headers = { Authorization: `Bearer ${token}` };
-
         const [settingsRes, guardrailsRes, usageRes] = await Promise.all([
-          fetch(`${baseUrl}/api/v1/organizations/settings`, { headers }),
-          fetch(`${baseUrl}/api/v1/organizations/guardrails`, { headers }),
-          fetch(`${baseUrl}/api/v1/organizations/usage`, { headers }),
-        ]);
-
-        if (settingsRes.status === 403) {
-          const detail = extractOrgForbiddenDetail(
-            await settingsRes.json().catch(() => null)
-          );
-          if (detail) {
-            dispatchOrgForbiddenEvent(detail);
-          }
-          return;
-        }
-
-        if (settingsRes.ok && active) {
-          const data = (await settingsRes.json()) as {
-            settings?: Record<string, unknown>;
-          };
-          if (data.settings) {
-            if (
-              data.settings.sandbox_provider === "e2b" ||
-              data.settings.sandbox_provider === "docker"
-            ) {
-              setProvider(data.settings.sandbox_provider);
-            }
-            if (typeof data.settings.timeout_minutes === "number") {
-              setTimeoutMinutes(String(data.settings.timeout_minutes));
-            }
-          }
-        }
-
-        if (guardrailsRes.ok && active) {
-          const g = (await guardrailsRes.json()) as {
+          agentFetchJson<{ settings?: Record<string, unknown> }>(
+            "/api/v1/organizations/settings",
+            { getToken }
+          ),
+          agentFetchJson<{
             protected_branches?: string[];
             require_approval_for?: string[];
             max_task_cost_cents?: number;
@@ -178,7 +143,28 @@ export function SettingsView({
             network_egress_mode?: string;
             allowed_egress_domains?: string[];
             large_diff_lines_threshold?: number;
-          };
+          }>("/api/v1/organizations/guardrails", { getToken }),
+          agentFetchJson<{
+            billing_month: string;
+            total_tokens: number;
+            total_cost_cents: number;
+            max_monthly_org_cost_cents: number;
+            remaining_cents: number;
+          }>("/api/v1/organizations/usage", { getToken }),
+        ]);
+
+        if (settingsRes.ok && active && settingsRes.data.settings) {
+          const s = settingsRes.data.settings;
+          if (s.sandbox_provider === "e2b" || s.sandbox_provider === "docker") {
+            setProvider(s.sandbox_provider);
+          }
+          if (typeof s.timeout_minutes === "number") {
+            setTimeoutMinutes(String(s.timeout_minutes));
+          }
+        }
+
+        if (guardrailsRes.ok && active) {
+          const g = guardrailsRes.data;
           if (Array.isArray(g.protected_branches)) {
             setProtectedBranches(g.protected_branches.join(", "));
           }
@@ -209,14 +195,7 @@ export function SettingsView({
         }
 
         if (usageRes.ok && active) {
-          const u = (await usageRes.json()) as {
-            billing_month: string;
-            total_tokens: number;
-            total_cost_cents: number;
-            max_monthly_org_cost_cents: number;
-            remaining_cents: number;
-          };
-          setUsage(u);
+          setUsage(usageRes.data);
         }
       } catch {
         // Keep defaults if engine is offline during preview
@@ -227,7 +206,7 @@ export function SettingsView({
     return () => {
       active = false;
     };
-  }, [canPersistToApi, getToken]);
+  }, [canPersistToApi, getToken, isAdmin]);
 
   const toggleRiskCategory = (category: string) => {
     setRequireApprovalFor((prev) =>
@@ -255,53 +234,29 @@ export function SettingsView({
       .filter(Boolean);
 
     setIsSaving(true);
-    const baseUrl =
-      process.env.NEXT_PUBLIC_AGENT_API_URL || "http://localhost:8000";
-
     try {
-      const token = getToken
-        ? await getToken()
-        : typeof window !== "undefined" && window.Clerk?.session?.getToken
-          ? await window.Clerk.session.getToken()
-          : null;
-
-      const res = await fetch(`${baseUrl}/api/v1/organizations/settings`, {
-        method: "PATCH",
-        headers: {
-          "Content-Type": "application/json",
-          ...(token ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        body: JSON.stringify({
-          sandbox_provider: provider,
-          timeout_minutes: Number(timeoutMinutes),
-          protected_branches: parsedBranches,
-          require_approval_for: requireApprovalFor,
-          max_task_cost_cents: Number(maxTaskCostCents),
-          max_monthly_org_cost_cents: Number(maxMonthlyOrgCostCents),
-          max_cycles: Number(maxCycles),
-          network_egress_mode: networkEgressMode,
-          allowed_egress_domains: parsedDomains,
-          large_diff_lines_threshold: Number(largeDiffLinesThreshold),
-        }),
-      });
-
-      if (res.status === 403) {
-        const payload = (await res.json().catch(() => null)) as {
-          detail?: { code?: string; message?: string };
-        } | null;
-        const forbiddenDetail = extractOrgForbiddenDetail(payload);
-        if (forbiddenDetail) {
-          dispatchOrgForbiddenEvent(forbiddenDetail);
+      const res = await agentFetchJson<{ id: string }>(
+        "/api/v1/organizations/settings",
+        {
+          method: "PATCH",
+          getToken,
+          body: {
+            sandbox_provider: provider,
+            timeout_minutes: Number(timeoutMinutes),
+            protected_branches: parsedBranches,
+            require_approval_for: requireApprovalFor,
+            max_task_cost_cents: Number(maxTaskCostCents),
+            max_monthly_org_cost_cents: Number(maxMonthlyOrgCostCents),
+            max_cycles: Number(maxCycles),
+            network_egress_mode: networkEgressMode,
+            allowed_egress_domains: parsedDomains,
+            large_diff_lines_threshold: Number(largeDiffLinesThreshold),
+          },
         }
-        toast.error(
-          payload?.detail?.message ||
-            "Admin permission (org:admin) is required to save settings."
-        );
-        return;
-      }
+      );
 
       if (!res.ok) {
-        toast.error("Failed to save workspace configuration.");
+        toast.error(res.message || "Failed to save workspace configuration.");
         return;
       }
 
@@ -319,6 +274,28 @@ export function SettingsView({
   const monthlyUsed = usage?.total_cost_cents ?? 0;
   const spendPct = Math.min(100, Math.round((monthlyUsed / monthlyCap) * 100));
 
+  if (!isAdmin) {
+    return (
+      <div className="space-y-6 max-w-4xl">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-foreground">
+            Workspace Settings
+          </h1>
+          <p className="text-sm text-muted-foreground mt-0.5">
+            Read only organization summary and membership controls. Admin
+            settings require <code className="font-mono">org:admin</code>.
+          </p>
+        </div>
+
+        <OrgIdentityAndDangerPanel
+          canPersistToApi={canPersistToApi}
+          getToken={getToken}
+          isAdmin={false}
+        />
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6 max-w-4xl">
       <div>
@@ -326,379 +303,424 @@ export function SettingsView({
           Workspace Settings
         </h1>
         <p className="text-sm text-muted-foreground mt-0.5">
-          Configure execution sandboxes, branch protection, spending caps, and
-          security policies for this organization.
+          Configure organization identity, AI model provider keys, members,
+          invitations, execution sandboxes, branch protection, and spending
+          caps.
         </p>
       </div>
 
-      {/* Monthly Organization Spend Meter */}
-      <Card>
-        <CardHeader className="pb-3">
-          <CardTitle className="text-base flex items-center gap-2">
-            <DollarSign className="h-4 w-4 text-emerald-400" />
-            Monthly Organization Spend ({usage?.billing_month ?? "Current UTC"})
-          </CardTitle>
-          <CardDescription className="text-xs">
-            Real time aggregated LLM spend across autonomous tasks and pull
-            request reviews.
-          </CardDescription>
-        </CardHeader>
-        <CardContent className="space-y-2 text-xs">
-          <div className="flex items-center justify-between font-mono">
-            <span className="text-foreground font-medium">
-              {formatCents(monthlyUsed)} spent of {formatCents(monthlyCap)} cap
-            </span>
-            <span className="text-muted-foreground">
-              {(usage?.total_tokens ?? 0).toLocaleString()} tokens ·{" "}
-              {formatCents(Math.max(0, monthlyCap - monthlyUsed))} remaining
-            </span>
-          </div>
-          <div
-            role="progressbar"
-            aria-label="Monthly organization spend"
-            aria-valuemin={0}
-            aria-valuemax={monthlyCap}
-            aria-valuenow={monthlyUsed}
-            className="h-2.5 w-full rounded-full bg-secondary overflow-hidden"
-          >
-            <div
-              className={
-                spendPct >= 90
-                  ? "h-full bg-destructive transition-all"
-                  : spendPct >= 70
-                    ? "h-full bg-amber-500 transition-all"
-                    : "h-full bg-emerald-500 transition-all"
-              }
-              style={{ width: `${spendPct}%` }}
-            />
-          </div>
-        </CardContent>
-      </Card>
+      <Tabs defaultValue="general" className="w-full space-y-6">
+        <TabsList>
+          <TabsTrigger value="general">General</TabsTrigger>
+          <TabsTrigger value="members">Members</TabsTrigger>
+          <TabsTrigger value="invitations">Invitations</TabsTrigger>
+        </TabsList>
 
-      <form onSubmit={handleSave} className="space-y-6">
-        {/* Sandbox Execution Settings */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base flex items-center gap-2">
-              <Cpu className="h-4 w-4 text-emerald-400" />
-              Sandbox Execution Provider
-            </CardTitle>
-            <CardDescription className="text-xs">
-              Select the compute environment and active runtime limits for
-              untrusted agent code.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="space-y-2">
-              <label
-                htmlFor="sandbox-provider-select"
-                className="text-xs font-medium text-foreground"
+        <TabsContent value="general" className="space-y-6">
+          <OrgIdentityAndDangerPanel
+            canPersistToApi={canPersistToApi}
+            getToken={getToken}
+            isAdmin={true}
+          />
+
+          {/* Monthly Organization Spend Meter */}
+          <Card>
+            <CardHeader className="pb-3">
+              <CardTitle className="text-base flex items-center gap-2">
+                <DollarSign className="h-4 w-4 text-emerald-400" />
+                Monthly Organization Spend (
+                {usage?.billing_month ?? "Current UTC"})
+              </CardTitle>
+              <CardDescription className="text-xs">
+                Real time aggregated LLM spend across autonomous tasks and pull
+                request reviews.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-2 text-xs">
+              <div className="flex items-center justify-between font-mono">
+                <span className="text-foreground font-medium">
+                  {formatCents(monthlyUsed)} spent of {formatCents(monthlyCap)}{" "}
+                  cap
+                </span>
+                <span className="text-muted-foreground">
+                  {(usage?.total_tokens ?? 0).toLocaleString()} tokens ·{" "}
+                  {formatCents(Math.max(0, monthlyCap - monthlyUsed))} remaining
+                </span>
+              </div>
+              <div
+                role="progressbar"
+                aria-label="Monthly organization spend"
+                aria-valuemin={0}
+                aria-valuemax={monthlyCap}
+                aria-valuenow={monthlyUsed}
+                className="h-2.5 w-full rounded-full bg-secondary overflow-hidden"
               >
-                Primary Execution Runtime
-              </label>
-              <Select value={provider} onValueChange={setProvider}>
-                <SelectTrigger
-                  id="sandbox-provider-select"
-                  className="w-full sm:w-80"
-                >
-                  <SelectValue placeholder="Select sandbox runtime" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="e2b">
-                    E2B Firecracker microVM (Recommended)
-                  </SelectItem>
-                  <SelectItem value="docker">
-                    Local Docker Engine (Fallback)
-                  </SelectItem>
-                </SelectContent>
-              </Select>
-              <p className="text-[11px] text-muted-foreground">
-                E2B creates isolated hardware virtual machines with dedicated
-                kernel and memory boundaries.
-              </p>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
-              <div className="space-y-2">
-                <label
-                  htmlFor="timeout-minutes"
-                  className="text-xs font-medium text-foreground"
-                >
-                  Task Execution Timeout (Minutes)
-                </label>
-                <Input
-                  id="timeout-minutes"
-                  type="number"
-                  min="1"
-                  max="60"
-                  value={timeoutMinutes}
-                  onChange={(e) => setTimeoutMinutes(e.target.value)}
-                  className="w-full sm:w-40 font-mono"
-                />
-                <p className="text-[11px] text-muted-foreground">
-                  Active execution budget (1 to 60 minutes, excluding approval
-                  pauses).
-                </p>
-              </div>
-
-              <div className="space-y-2">
-                <label
-                  htmlFor="max-cycles"
-                  className="text-xs font-medium text-foreground"
-                >
-                  Max Review Cycles
-                </label>
-                <Input
-                  id="max-cycles"
-                  type="number"
-                  min="1"
-                  max="10"
-                  value={maxCycles}
-                  onChange={(e) => setMaxCycles(e.target.value)}
-                  className="w-full sm:w-40 font-mono"
-                />
-                <p className="text-[11px] text-muted-foreground">
-                  Maximum Forge and Reviewer fix cycles per task (1 to 10).
-                </p>
-              </div>
-            </div>
-          </CardContent>
-        </Card>
-
-        {/* Budget Limits & Egress Isolation */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base flex items-center gap-2">
-              <Network className="h-4 w-4 text-blue-400" />
-              Budgets & Network Egress
-            </CardTitle>
-            <CardDescription className="text-xs">
-              Configure integer cent spending caps and outbound sandbox network
-              isolation.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4">
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-              <div className="space-y-2">
-                <label
-                  htmlFor="max-task-cost-cents"
-                  className="text-xs font-medium text-foreground"
-                >
-                  Max Task Cost (Cents)
-                </label>
-                <Input
-                  id="max-task-cost-cents"
-                  type="number"
-                  min="1"
-                  value={maxTaskCostCents}
-                  onChange={(e) => setMaxTaskCostCents(e.target.value)}
-                  className="font-mono"
-                />
-                <p className="text-[11px] text-muted-foreground">
-                  {formatCents(Number(maxTaskCostCents) || 0)} per task run
-                </p>
-              </div>
-
-              <div className="space-y-2">
-                <label
-                  htmlFor="max-monthly-cost-cents"
-                  className="text-xs font-medium text-foreground"
-                >
-                  Max Monthly Org Cost (Cents)
-                </label>
-                <Input
-                  id="max-monthly-cost-cents"
-                  type="number"
-                  min="1"
-                  value={maxMonthlyOrgCostCents}
-                  onChange={(e) => setMaxMonthlyOrgCostCents(e.target.value)}
-                  className="font-mono"
-                />
-                <p className="text-[11px] text-muted-foreground">
-                  {formatCents(Number(maxMonthlyOrgCostCents) || 0)} monthly cap
-                </p>
-              </div>
-
-              <div className="space-y-2">
-                <label
-                  htmlFor="large-diff-threshold"
-                  className="text-xs font-medium text-foreground"
-                >
-                  Large Diff Threshold (Lines)
-                </label>
-                <Input
-                  id="large-diff-threshold"
-                  type="number"
-                  min="1"
-                  value={largeDiffLinesThreshold}
-                  onChange={(e) => setLargeDiffLinesThreshold(e.target.value)}
-                  className="font-mono"
-                />
-                <p className="text-[11px] text-muted-foreground">
-                  Added + removed diff lines requiring approval
-                </p>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
-              <div className="space-y-2">
-                <label
-                  htmlFor="network-egress-select"
-                  className="text-xs font-medium text-foreground"
-                >
-                  Sandbox Network Egress Mode
-                </label>
-                <Select
-                  value={networkEgressMode}
-                  onValueChange={setNetworkEgressMode}
-                >
-                  <SelectTrigger id="network-egress-select">
-                    <SelectValue placeholder="Select egress mode" />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="off_after_install">
-                      Off After Install (Recommended)
-                    </SelectItem>
-                    <SelectItem value="allowlist">
-                      Domain Allowlist Only
-                    </SelectItem>
-                    <SelectItem value="unrestricted">Unrestricted</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-
-              <div className="space-y-2">
-                <label
-                  htmlFor="allowed-egress-domains"
-                  className="text-xs font-medium text-foreground"
-                >
-                  Allowed Egress Domains (comma separated)
-                </label>
-                <Input
-                  id="allowed-egress-domains"
-                  value={allowedEgressDomains}
-                  onChange={(e) => setAllowedEgressDomains(e.target.value)}
-                  placeholder="registry.npmjs.org, *.pypi.org"
-                  className="font-mono text-xs"
+                <div
+                  className={
+                    spendPct >= 90
+                      ? "h-full bg-destructive transition-all"
+                      : spendPct >= 70
+                        ? "h-full bg-amber-500 transition-all"
+                        : "h-full bg-emerald-500 transition-all"
+                  }
+                  style={{ width: `${spendPct}%` }}
                 />
               </div>
-            </div>
-          </CardContent>
-        </Card>
+            </CardContent>
+          </Card>
 
-        {/* Security and Approval Rules */}
-        <Card>
-          <CardHeader>
-            <CardTitle className="text-base flex items-center gap-2">
-              <Shield className="h-4 w-4 text-purple-400" />
-              Guardrails & Tenant Isolation
-            </CardTitle>
-            <CardDescription className="text-xs">
-              Protected branch enforcement, risky action approval gates, and
-              audit immutability.
-            </CardDescription>
-          </CardHeader>
-          <CardContent className="space-y-4 text-xs">
-            <div className="space-y-2">
-              <label
-                htmlFor="protected-branches-input"
-                className="text-xs font-medium text-foreground"
-              >
-                Protected Branch Patterns (comma separated globs)
-              </label>
-              <Input
-                id="protected-branches-input"
-                value={protectedBranches}
-                onChange={(e) => setProtectedBranches(e.target.value)}
-                placeholder="main, master, release/*"
-                className="font-mono text-xs"
-              />
-            </div>
+          <ModelProvidersCard
+            canPersistToApi={canPersistToApi}
+            getToken={getToken}
+          />
 
-            <fieldset className="space-y-2">
-              <legend className="text-xs font-medium text-foreground mb-1">
-                Require Human Approval For
-              </legend>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                {RISK_CATEGORY_LABELS.map((item) => {
-                  const checked = requireApprovalFor.includes(item.id);
-                  return (
-                    <label
-                      key={item.id}
-                      className="flex items-start gap-2.5 rounded-md border border-border p-2.5 cursor-pointer hover:bg-accent/40"
+          <form onSubmit={handleSave} className="space-y-6">
+            {/* Sandbox Execution Settings */}
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base flex items-center gap-2">
+                  <Cpu className="h-4 w-4 text-emerald-400" />
+                  Sandbox Execution Provider
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  Select the compute environment and active runtime limits for
+                  untrusted agent code.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="space-y-2">
+                  <label
+                    htmlFor="sandbox-provider-select"
+                    className="text-xs font-medium text-foreground"
+                  >
+                    Primary Execution Runtime
+                  </label>
+                  <Select value={provider} onValueChange={setProvider}>
+                    <SelectTrigger
+                      id="sandbox-provider-select"
+                      className="w-full sm:w-80"
                     >
-                      <input
-                        type="checkbox"
-                        checked={checked}
-                        onChange={() => toggleRiskCategory(item.id)}
-                        className="mt-0.5 h-4 w-4 rounded border-border accent-emerald-500"
-                      />
-                      <div>
-                        <div className="font-medium text-foreground">
-                          {item.label}
-                        </div>
-                        <div className="text-[11px] text-muted-foreground">
-                          {item.description}
-                        </div>
-                      </div>
+                      <SelectValue placeholder="Select sandbox runtime" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="e2b">
+                        E2B Firecracker microVM (Recommended)
+                      </SelectItem>
+                      <SelectItem value="docker">
+                        Local Docker Engine (Fallback)
+                      </SelectItem>
+                    </SelectContent>
+                  </Select>
+                  <p className="text-[11px] text-muted-foreground">
+                    E2B creates isolated hardware virtual machines with
+                    dedicated kernel and memory boundaries.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+                  <div className="space-y-2">
+                    <label
+                      htmlFor="timeout-minutes"
+                      className="text-xs font-medium text-foreground"
+                    >
+                      Task Execution Timeout (Minutes)
                     </label>
-                  );
-                })}
-              </div>
-            </fieldset>
+                    <Input
+                      id="timeout-minutes"
+                      type="number"
+                      min="1"
+                      max="60"
+                      value={timeoutMinutes}
+                      onChange={(e) => setTimeoutMinutes(e.target.value)}
+                      className="w-full sm:w-40 font-mono"
+                    />
+                    <p className="text-[11px] text-muted-foreground">
+                      Active execution budget (1 to 60 minutes, excluding
+                      approval pauses).
+                    </p>
+                  </div>
 
-            <div className="flex items-center justify-between py-2 border-t border-border/50">
-              <div>
-                <div className="font-medium text-foreground">
-                  Protected Branch Guard
+                  <div className="space-y-2">
+                    <label
+                      htmlFor="max-cycles"
+                      className="text-xs font-medium text-foreground"
+                    >
+                      Max Review Cycles
+                    </label>
+                    <Input
+                      id="max-cycles"
+                      type="number"
+                      min="1"
+                      max="10"
+                      value={maxCycles}
+                      onChange={(e) => setMaxCycles(e.target.value)}
+                      className="w-full sm:w-40 font-mono"
+                    />
+                    <p className="text-[11px] text-muted-foreground">
+                      Maximum Forge and Reviewer fix cycles per task (1 to 10).
+                    </p>
+                  </div>
                 </div>
-                <div className="text-[11px] text-muted-foreground">
-                  Prevent autonomous agents from pushing directly to protected
-                  branches.
-                </div>
-              </div>
-              <span className="text-emerald-400 font-medium font-mono text-[11px]">
-                Enforced
-              </span>
-            </div>
+              </CardContent>
+            </Card>
 
-            <div className="flex items-center justify-between py-2">
-              <div>
-                <div className="font-medium text-foreground">
-                  Database Trigger Immutability
-                </div>
-                <div className="text-[11px] text-muted-foreground">
-                  Audit log records are append only and protected from
-                  alteration or deletion.
-                </div>
-              </div>
-              <span className="text-emerald-400 font-medium font-mono text-[11px]">
-                Active
-              </span>
-            </div>
-          </CardContent>
-          <CardFooter className="pt-2 border-t border-border flex justify-end">
-            <Button
-              type="submit"
-              size="sm"
-              disabled={isSaving}
-              className="gap-1.5"
-            >
-              {isSaving ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <Save className="h-3.5 w-3.5" />
-              )}
-              <span>Save Changes</span>
-            </Button>
-          </CardFooter>
-        </Card>
-      </form>
+            {/* Budget Limits & Egress Isolation */}
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base flex items-center gap-2">
+                  <Network className="h-4 w-4 text-blue-400" />
+                  Budgets & Network Egress
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  Configure integer cent spending caps and outbound sandbox
+                  network isolation.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="space-y-2">
+                    <label
+                      htmlFor="max-task-cost-cents"
+                      className="text-xs font-medium text-foreground"
+                    >
+                      Max Task Cost (Cents)
+                    </label>
+                    <Input
+                      id="max-task-cost-cents"
+                      type="number"
+                      min="1"
+                      value={maxTaskCostCents}
+                      onChange={(e) => setMaxTaskCostCents(e.target.value)}
+                      className="font-mono"
+                    />
+                    <p className="text-[11px] text-muted-foreground">
+                      {formatCents(Number(maxTaskCostCents) || 0)} per task run
+                    </p>
+                  </div>
 
-      <OrgReviewGuidelinesCard
-        canPersistToApi={canPersistToApi}
-        getToken={getToken}
-      />
+                  <div className="space-y-2">
+                    <label
+                      htmlFor="max-monthly-cost-cents"
+                      className="text-xs font-medium text-foreground"
+                    >
+                      Max Monthly Org Cost (Cents)
+                    </label>
+                    <Input
+                      id="max-monthly-cost-cents"
+                      type="number"
+                      min="1"
+                      value={maxMonthlyOrgCostCents}
+                      onChange={(e) =>
+                        setMaxMonthlyOrgCostCents(e.target.value)
+                      }
+                      className="font-mono"
+                    />
+                    <p className="text-[11px] text-muted-foreground">
+                      {formatCents(Number(maxMonthlyOrgCostCents) || 0)} monthly
+                      cap
+                    </p>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label
+                      htmlFor="large-diff-threshold"
+                      className="text-xs font-medium text-foreground"
+                    >
+                      Large Diff Threshold (Lines)
+                    </label>
+                    <Input
+                      id="large-diff-threshold"
+                      type="number"
+                      min="1"
+                      value={largeDiffLinesThreshold}
+                      onChange={(e) =>
+                        setLargeDiffLinesThreshold(e.target.value)
+                      }
+                      className="font-mono"
+                    />
+                    <p className="text-[11px] text-muted-foreground">
+                      Added + removed diff lines requiring approval
+                    </p>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+                  <div className="space-y-2">
+                    <label
+                      htmlFor="network-egress-select"
+                      className="text-xs font-medium text-foreground"
+                    >
+                      Sandbox Network Egress Mode
+                    </label>
+                    <Select
+                      value={networkEgressMode}
+                      onValueChange={setNetworkEgressMode}
+                    >
+                      <SelectTrigger id="network-egress-select">
+                        <SelectValue placeholder="Select egress mode" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="off_after_install">
+                          Off After Install (Recommended)
+                        </SelectItem>
+                        <SelectItem value="allowlist">
+                          Domain Allowlist Only
+                        </SelectItem>
+                        <SelectItem value="unrestricted">
+                          Unrestricted
+                        </SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+
+                  <div className="space-y-2">
+                    <label
+                      htmlFor="allowed-egress-domains"
+                      className="text-xs font-medium text-foreground"
+                    >
+                      Allowed Egress Domains (comma separated)
+                    </label>
+                    <Input
+                      id="allowed-egress-domains"
+                      value={allowedEgressDomains}
+                      onChange={(e) => setAllowedEgressDomains(e.target.value)}
+                      placeholder="registry.npmjs.org, *.pypi.org"
+                      className="font-mono text-xs"
+                    />
+                  </div>
+                </div>
+              </CardContent>
+            </Card>
+
+            {/* Security and Approval Rules */}
+            <Card>
+              <CardHeader>
+                <CardTitle className="text-base flex items-center gap-2">
+                  <Shield className="h-4 w-4 text-purple-400" />
+                  Guardrails & Tenant Isolation
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  Protected branch enforcement, risky action approval gates, and
+                  audit immutability.
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-4 text-xs">
+                <div className="space-y-2">
+                  <label
+                    htmlFor="protected-branches-input"
+                    className="text-xs font-medium text-foreground"
+                  >
+                    Protected Branch Patterns (comma separated globs)
+                  </label>
+                  <Input
+                    id="protected-branches-input"
+                    value={protectedBranches}
+                    onChange={(e) => setProtectedBranches(e.target.value)}
+                    placeholder="main, master, release/*"
+                    className="font-mono text-xs"
+                  />
+                </div>
+
+                <fieldset className="space-y-2">
+                  <legend className="text-xs font-medium text-foreground mb-1">
+                    Require Human Approval For
+                  </legend>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                    {RISK_CATEGORY_LABELS.map((item) => {
+                      const checked = requireApprovalFor.includes(item.id);
+                      return (
+                        <label
+                          key={item.id}
+                          className="flex items-start gap-2.5 rounded-md border border-border p-2.5 cursor-pointer hover:bg-accent/40"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleRiskCategory(item.id)}
+                            className="mt-0.5 h-4 w-4 rounded border-border accent-emerald-500"
+                          />
+                          <div>
+                            <div className="font-medium text-foreground">
+                              {item.label}
+                            </div>
+                            <div className="text-[11px] text-muted-foreground">
+                              {item.description}
+                            </div>
+                          </div>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </fieldset>
+
+                <div className="flex items-center justify-between py-2 border-t border-border/50">
+                  <div>
+                    <div className="font-medium text-foreground">
+                      Protected Branch Guard
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">
+                      Prevent autonomous agents from pushing directly to
+                      protected branches.
+                    </div>
+                  </div>
+                  <span className="text-emerald-400 font-medium font-mono text-[11px]">
+                    Enforced
+                  </span>
+                </div>
+
+                <div className="flex items-center justify-between py-2">
+                  <div>
+                    <div className="font-medium text-foreground">
+                      Database Trigger Immutability
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">
+                      Audit log records are append only and protected from
+                      alteration or deletion.
+                    </div>
+                  </div>
+                  <span className="text-emerald-400 font-medium font-mono text-[11px]">
+                    Active
+                  </span>
+                </div>
+              </CardContent>
+              <CardFooter className="pt-2 border-t border-border flex justify-end">
+                <Button
+                  type="submit"
+                  size="sm"
+                  disabled={isSaving}
+                  className="gap-1.5"
+                >
+                  {isSaving ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <Save className="h-3.5 w-3.5" />
+                  )}
+                  <span>Save Changes</span>
+                </Button>
+              </CardFooter>
+            </Card>
+          </form>
+
+          <OrgReviewGuidelinesCard
+            canPersistToApi={canPersistToApi}
+            getToken={getToken}
+          />
+        </TabsContent>
+
+        <TabsContent value="members">
+          <OrgMembersPanel
+            canPersistToApi={canPersistToApi}
+            getToken={getToken}
+          />
+        </TabsContent>
+
+        <TabsContent value="invitations">
+          <OrgInvitationsPanel
+            canPersistToApi={canPersistToApi}
+            getToken={getToken}
+          />
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }
@@ -730,7 +752,7 @@ export function SettingsUnauthorizedView() {
           </CardDescription>
         </CardHeader>
         <CardContent className="text-xs text-muted-foreground">
-          Ask an administrator in your Clerk organization to update your role or
+          Ask an administrator in your organization to update your role or
           switch to an organization where you hold admin permissions.
         </CardContent>
         <CardFooter className="border-t border-border pt-4">

@@ -1,21 +1,33 @@
-"""Organization synchronization, guardrails, settings, and usage API endpoints."""
+"""Organization, membership, invitation, guardrail, and usage endpoints."""
+
+from __future__ import annotations
 
 import re
 import uuid
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field
 from pydantic import ValidationError as PydanticValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies.auth import (
-    forbidden_error,
-    get_current_clerk_user,
+    api_error,
+    get_current_user,
     require_org_admin,
     resolve_caller_org,
-    sync_organization_isolated,
+)
+from app.application.schemas.auth import (
+    CreateInvitationRequest,
+    CreateOrganizationRequest,
+    OrganizationActionResponse,
+    OrganizationInvitationDto,
+    OrganizationMemberDto,
+    OrganizationSummaryDto,
+    SwitchOrganizationRequest,
+    UpdateMemberRoleRequest,
+    UpdateOrganizationRequest,
 )
 from app.application.schemas.guardrails import (
     GuardrailPolicy,
@@ -27,14 +39,34 @@ from app.application.schemas.review_rules import (
     ReviewRuleResponse,
     ReviewRuleUpdateRequest,
 )
+from app.application.services.auth_service import AuthService, org_to_summary
+from app.application.services.model_provider_resolver import (
+    DEFAULT_MODELS_BY_PROVIDER,
+    LLM_CREDENTIAL_TYPE,
+    AIProvider,
+    build_provider_statuses,
+    credential_name_for_provider,
+)
 from app.application.services.usage_tracker import UsageTracker
 from app.application.use_cases.review_rules import ReviewRulesUseCase
-from app.core.clerk_auth import ClerkUserContext
+from app.core.auth import AuthUserContext, mint_access_jwt
 from app.domain.entities.organization import Organization
-from app.domain.exceptions import NotFoundError, ValidationError
+from app.domain.exceptions import (
+    AuthorizationError,
+    ConflictError,
+    NotFoundError,
+    ValidationError,
+)
 from app.domain.services.policy_evaluator import PolicyEvaluator
+from app.infrastructure.auth.redis_auth_store import get_redis_auth_store
 from app.infrastructure.db.repositories.audit_log_repository import (
     SqlAlchemyAuditLogRepository,
+)
+from app.infrastructure.db.repositories.credential_repository import (
+    SqlAlchemyCredentialRepository,
+)
+from app.infrastructure.db.repositories.organization_membership_repository import (
+    SqlAlchemyOrganizationMembershipRepository,
 )
 from app.infrastructure.db.repositories.organization_repository import (
     SqlAlchemyOrganizationRepository,
@@ -48,18 +80,12 @@ from app.infrastructure.db.repositories.review_rules_repository import (
 from app.infrastructure.db.repositories.usage_repository import (
     SqlAlchemyUsageRepository,
 )
+from app.infrastructure.db.repositories.user_repository import SqlAlchemyUserRepository
 from app.infrastructure.db.session import get_db
 
 router = APIRouter()
 
 _MONTH_RE = re.compile(r"^\d{4}-(0[1-9]|1[0-2])$")
-
-
-class OrganizationSyncResponse(BaseModel):
-    id: str
-    clerk_org_id: str
-    name: str
-    slug: str
 
 
 class UpdateOrganizationSettingsRequest(BaseModel):
@@ -74,6 +100,30 @@ class UpdateOrganizationSettingsRequest(BaseModel):
     network_egress_mode: NetworkEgressModeLiteral | None = None
     allowed_egress_domains: list[str] | None = None
     large_diff_lines_threshold: int | None = Field(default=None, ge=1)
+    llm_provider: AIProvider | None = None
+    llm_model: str | None = Field(default=None, min_length=1, max_length=120)
+
+
+class ProviderKeyStatusResponse(BaseModel):
+    provider: AIProvider
+    label: str
+    configured: bool
+    has_env_fallback: bool
+    key_version: int | None = None
+    updated_at: str | None = None
+    default_model: str
+
+
+class ModelProvidersStatusResponse(BaseModel):
+    active_provider: AIProvider
+    active_model: str
+    providers: list[ProviderKeyStatusResponse]
+
+
+class UpsertProviderKeyRequest(BaseModel):
+    api_key: str = Field(..., min_length=8, max_length=512)
+    model: str | None = Field(default=None, min_length=1, max_length=120)
+    set_active: bool = True
 
 
 class OrganizationSettingsResponse(BaseModel):
@@ -89,32 +139,438 @@ class OrganizationUsageResponse(BaseModel):
     remaining_cents: int
 
 
-@router.post("/sync", response_model=OrganizationSyncResponse)
-async def sync_active_organization(
-    caller: Annotated[ClerkUserContext, Depends(get_current_clerk_user)],
+def _client_ip(request: Request) -> str | None:
+    forwarded = request.headers.get("x-forwarded-for")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else None
+
+
+@router.get("")
+async def list_my_organizations(
+    caller: Annotated[AuthUserContext, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
 ):
-    """Explicitly sync the caller's active Clerk organization into PostgreSQL."""
-    if not caller.clerk_org_id:
-        raise forbidden_error(
-            "org_missing",
-            "Active organization claim is required",
+    """List active organizations the authenticated user belongs to."""
+    memberships = SqlAlchemyOrganizationMembershipRepository(db)
+    rows = await memberships.list_user_orgs(caller.user_id)
+    return {
+        "organizations": [
+            org_to_summary(org, mem.role)  # type: ignore[arg-type]
+            for org, mem in rows
+        ]
+    }
+
+
+@router.post("", response_model=OrganizationActionResponse, status_code=201)
+async def create_organization(
+    payload: CreateOrganizationRequest,
+    request: Request,
+    caller: Annotated[AuthUserContext, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Create an organization, add caller as org:admin, and update active session."""
+    service = AuthService(db, auth_store=get_redis_auth_store())
+    try:
+        org_dto, access_token, expires_at = await service.create_organization_for_user(
+            user_id=caller.user_id,
+            session_id=caller.session_id,
+            name=payload.name,
+            slug=payload.slug,
+            ip_address=_client_ip(request),
+        )
+    except ValidationError as exc:
+        raise api_error(422, "validation_error", exc.message) from exc
+    except ConflictError as exc:
+        raise api_error(409, "org_slug_conflict", exc.message) from exc
+    await db.commit()
+    return OrganizationActionResponse(
+        organization=org_dto,
+        access_token=access_token,
+        expires_at=expires_at,
+    )
+
+
+@router.post("/switch")
+async def switch_organization(
+    payload: SwitchOrganizationRequest,
+    caller: Annotated[AuthUserContext, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Switch active organization on the caller's session and mint a refreshed JWT."""
+    service = AuthService(db, auth_store=get_redis_auth_store())
+    try:
+        org_dto, access_token, expires_at = await service.switch_organization_for_user(
+            user_id=caller.user_id,
+            session_id=caller.session_id,
+            org_id=payload.org_id,
+        )
+    except AuthorizationError as exc:
+        raise api_error(403, exc.code, exc.message) from exc
+    await db.commit()
+    return {
+        "organization": org_dto,
+        "role": org_dto.role,
+        "access_token": access_token,
+        "expires_at": expires_at,
+    }
+
+
+@router.get("/current")
+async def get_current_organization(
+    caller: Annotated[AuthUserContext, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Return active organization details and caller role."""
+    memberships = SqlAlchemyOrganizationMembershipRepository(db)
+    if not caller.org_id:
+        raise api_error(403, "org_missing", "Active organization claim is required")
+    resolved = await memberships.get_active_org_and_membership(
+        caller.org_id, caller.user_id
+    )
+    if not resolved:
+        raise api_error(
+            403, "org_inactive", "Organization is inactive or membership was removed"
+        )
+    org, mem = resolved
+    return {
+        "organization": org_to_summary(org, mem.role)  # type: ignore[arg-type]
+    }
+
+
+@router.patch("/current")
+async def update_current_organization(
+    payload: UpdateOrganizationRequest,
+    request: Request,
+    auth_ctx: Annotated[
+        tuple[AuthUserContext, Organization], Depends(require_org_admin)
+    ],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Rename or update slug of the active organization (org:admin only)."""
+    caller, org = auth_ctx
+    org_repo = SqlAlchemyOrganizationRepository(db)
+    try:
+        updated = await org_repo.update_org(
+            org.id,
+            name=payload.name.strip() if payload.name else None,
+            slug=payload.slug,
+        )
+    except ConflictError as exc:
+        raise api_error(409, "org_slug_conflict", exc.message) from exc
+
+    await SqlAlchemyAuditLogRepository(db).record_event(
+        org_id=org.id,
+        actor_type="user",
+        actor_id=caller.user_id_str,
+        action="organization.updated",
+        target_type="organization",
+        target_id=org.id,
+        payload_before={"name": org.name, "slug": org.slug},
+        payload_after={"name": updated.name, "slug": updated.slug},
+        ip_address=_client_ip(request),
+    )
+    await db.commit()
+    return {"organization": org_to_summary(updated, "org:admin")}
+
+
+@router.delete("/current")
+async def delete_current_organization(
+    request: Request,
+    auth_ctx: Annotated[
+        tuple[AuthUserContext, Organization], Depends(require_org_admin)
+    ],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Soft delete the active organization when no active tasks are running."""
+    caller, org = auth_ctx
+    org_repo = SqlAlchemyOrganizationRepository(db)
+    if await org_repo.has_active_tasks(org.id):
+        raise api_error(
+            409,
+            "org_has_active_tasks",
+            "Cannot delete organization while tasks are queued, running, "
+            "or awaiting input",
         )
 
-    org = await sync_organization_isolated(
-        clerk_org_id=caller.clerk_org_id,
-        actor_user_id=caller.user_id,
+    await org_repo.soft_delete(org.id)
+    users_repo = SqlAlchemyUserRepository(db)
+    await users_repo.clear_active_org_for_org(org.id)
+
+    memberships = SqlAlchemyOrganizationMembershipRepository(db)
+    remaining_orgs = await memberships.list_user_orgs(caller.user_id)
+    next_org_summary: OrganizationSummaryDto | None = None
+    if remaining_orgs:
+        next_org, next_mem = remaining_orgs[0]
+        await users_repo.update_session_active_org(caller.session_id, next_org.id)
+        next_org_summary = org_to_summary(next_org, next_mem.role)  # type: ignore[arg-type]
+
+    user = await users_repo.get_by_id(caller.user_id)
+    access_token, expires_at = mint_access_jwt(
+        user_id=user.id,
+        session_id=caller.session_id,
+        email=user.email,
+        username=user.username,
+        org_id=next_org_summary.id if next_org_summary else None,
+        org_role=next_org_summary.role if next_org_summary else None,
     )
-    return OrganizationSyncResponse(
-        id=str(org.id),
-        clerk_org_id=org.clerk_org_id,
-        name=org.name,
-        slug=org.slug,
+    await SqlAlchemyAuditLogRepository(db).record_event(
+        org_id=org.id,
+        actor_type="user",
+        actor_id=caller.user_id_str,
+        action="organization.deleted",
+        target_type="organization",
+        target_id=org.id,
+        payload_before={"name": org.name, "slug": org.slug},
+        ip_address=_client_ip(request),
     )
+    await db.commit()
+    return {
+        "status": "deleted",
+        "access_token": access_token,
+        "expires_at": expires_at,
+        "active_org": next_org_summary,
+    }
+
+
+@router.get("/members")
+async def list_organization_members(
+    caller: Annotated[AuthUserContext, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """List active members of the current organization."""
+    org = await resolve_caller_org(caller, db)
+    rows = await SqlAlchemyOrganizationMembershipRepository(db).list_org_members(org.id)
+    return {
+        "members": [
+            OrganizationMemberDto(
+                user_id=user.id,
+                email=user.email,
+                username=user.username,
+                display_name=user.display_name,
+                avatar_url=user.avatar_url,
+                role=mem.role,  # type: ignore[arg-type]
+                joined_at=mem.created_at,
+            )
+            for mem, user in rows
+        ]
+    }
+
+
+@router.patch("/members/{user_id}")
+async def update_organization_member_role(
+    user_id: uuid.UUID,
+    payload: UpdateMemberRoleRequest,
+    request: Request,
+    auth_ctx: Annotated[
+        tuple[AuthUserContext, Organization], Depends(require_org_admin)
+    ],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Update a member's organization role with last-admin protection."""
+    caller, org = auth_ctx
+    memberships = SqlAlchemyOrganizationMembershipRepository(db)
+    try:
+        updated = await memberships.update_member_role_with_admin_guard(
+            org_id=org.id, target_user_id=user_id, new_role=payload.role
+        )
+    except ConflictError as exc:
+        raise api_error(409, "last_admin_required", exc.message) from exc
+    except NotFoundError as exc:
+        raise api_error(404, "member_not_found", exc.message) from exc
+
+    await SqlAlchemyAuditLogRepository(db).record_event(
+        org_id=org.id,
+        actor_type="user",
+        actor_id=caller.user_id_str,
+        action="organization.member_role_updated",
+        target_type="user",
+        target_id=user_id,
+        payload_after={"role": updated.role},
+        ip_address=_client_ip(request),
+    )
+    await db.commit()
+    return {
+        "user_id": str(updated.user_id),
+        "org_id": str(updated.org_id),
+        "role": updated.role,
+    }
+
+
+@router.delete("/members/{user_id}")
+async def remove_or_leave_organization_member(
+    user_id: str,
+    request: Request,
+    caller: Annotated[AuthUserContext, Depends(get_current_user)],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Remove a member (org:admin) or leave voluntarily (user_id='self')."""
+    memberships = SqlAlchemyOrganizationMembershipRepository(db)
+    users_repo = SqlAlchemyUserRepository(db)
+
+    is_self = user_id == "self"
+    if is_self:
+        org = await resolve_caller_org(caller, db)
+        target_user_id = caller.user_id
+    else:
+        _caller, org = await require_org_admin(caller, db)
+        try:
+            target_user_id = uuid.UUID(user_id)
+        except ValueError as exc:
+            raise api_error(422, "invalid_user_id", "Invalid member user_id") from exc
+        if target_user_id == caller.user_id:
+            is_self = True
+
+    try:
+        await memberships.remove_member_with_admin_guard(
+            org_id=org.id, target_user_id=target_user_id
+        )
+    except ConflictError as exc:
+        raise api_error(409, "last_admin_required", exc.message) from exc
+    except NotFoundError as exc:
+        raise api_error(404, "member_not_found", exc.message) from exc
+
+    await users_repo.clear_active_org_for_user(target_user_id, org.id)
+    await SqlAlchemyAuditLogRepository(db).record_event(
+        org_id=org.id,
+        actor_type="user",
+        actor_id=caller.user_id_str,
+        action="organization.member_left" if is_self else "organization.member_removed",
+        target_type="user",
+        target_id=target_user_id,
+        ip_address=_client_ip(request),
+    )
+
+    access_token: str | None = None
+    expires_at = None
+    if is_self:
+        remaining = await memberships.list_user_orgs(caller.user_id)
+        next_org_id: uuid.UUID | None = None
+        next_role: str | None = None
+        if remaining:
+            next_org_id = remaining[0][0].id
+            next_role = remaining[0][1].role
+            await users_repo.update_session_active_org(caller.session_id, next_org_id)
+        user = await users_repo.get_by_id(caller.user_id)
+        access_token, expires_at = mint_access_jwt(
+            user_id=user.id,
+            session_id=caller.session_id,
+            email=user.email,
+            username=user.username,
+            org_id=next_org_id,
+            org_role=next_role,
+        )
+
+    await db.commit()
+    resp: dict[str, Any] = {"status": "removed"}
+    if access_token is not None:
+        resp["access_token"] = access_token
+        resp["expires_at"] = expires_at
+    return resp
+
+
+@router.get("/invitations")
+async def list_organization_invitations(
+    auth_ctx: Annotated[
+        tuple[AuthUserContext, Organization], Depends(require_org_admin)
+    ],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """List pending organization invitations (org:admin only)."""
+    _caller, org = auth_ctx
+    rows = await SqlAlchemyOrganizationMembershipRepository(
+        db
+    ).list_pending_invitations(org.id)
+    return {
+        "invitations": [
+            OrganizationInvitationDto(
+                id=inv.id,
+                org_id=inv.org_id,
+                email=inv.email,
+                role=inv.role,  # type: ignore[arg-type]
+                expires_at=inv.expires_at,
+                accepted_at=inv.accepted_at,
+                revoked_at=inv.revoked_at,
+                created_at=inv.created_at,
+            )
+            for inv in rows
+        ]
+    }
+
+
+@router.post("/invitations", status_code=201)
+async def create_organization_invitation(
+    payload: CreateInvitationRequest,
+    request: Request,
+    auth_ctx: Annotated[
+        tuple[AuthUserContext, Organization], Depends(require_org_admin)
+    ],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Create a 7-day invitation link and optionally email it (org:admin only)."""
+    caller, org = auth_ctx
+    service = AuthService(db, auth_store=get_redis_auth_store())
+    try:
+        inv, invite_url, email_sent = await service.create_invitation(
+            org=org,
+            invited_by_user_id=caller.user_id,
+            email=payload.email,
+            role=payload.role,
+            send_email=payload.send_email,
+            ip_address=_client_ip(request),
+        )
+    except ConflictError as exc:
+        raise api_error(409, "invitation_conflict", exc.message) from exc
+
+    await db.commit()
+    return {
+        "invitation": OrganizationInvitationDto(
+            id=inv.id,
+            org_id=inv.org_id,
+            email=inv.email,
+            role=inv.role,  # type: ignore[arg-type]
+            expires_at=inv.expires_at,
+            accepted_at=inv.accepted_at,
+            revoked_at=inv.revoked_at,
+            created_at=inv.created_at,
+        ),
+        "invite_url": invite_url,
+        "email_sent": email_sent,
+    }
+
+
+@router.delete("/invitations/{invitation_id}")
+async def revoke_organization_invitation(
+    invitation_id: uuid.UUID,
+    request: Request,
+    auth_ctx: Annotated[
+        tuple[AuthUserContext, Organization], Depends(require_org_admin)
+    ],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Revoke a pending invitation (org:admin only)."""
+    caller, org = auth_ctx
+    revoked = await SqlAlchemyOrganizationMembershipRepository(db).revoke_invitation(
+        org.id, invitation_id
+    )
+    if not revoked:
+        raise api_error(404, "invitation_not_found", "Pending invitation not found")
+    await SqlAlchemyAuditLogRepository(db).record_event(
+        org_id=org.id,
+        actor_type="user",
+        actor_id=caller.user_id_str,
+        action="organization.invitation_revoked",
+        target_type="organization_invitation",
+        target_id=invitation_id,
+        ip_address=_client_ip(request),
+    )
+    await db.commit()
+    return {"status": "revoked"}
 
 
 @router.get("/guardrails", response_model=GuardrailPolicy)
 async def get_organization_guardrails(
-    caller: Annotated[ClerkUserContext, Depends(get_current_clerk_user)],
+    caller: Annotated[AuthUserContext, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Read effective organization guardrail and budget defaults (any org member)."""
@@ -125,7 +581,7 @@ async def get_organization_guardrails(
 
 @router.get("/usage", response_model=OrganizationUsageResponse)
 async def get_organization_usage(
-    caller: Annotated[ClerkUserContext, Depends(get_current_clerk_user)],
+    caller: Annotated[AuthUserContext, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
     month: Annotated[str | None, Query()] = None,
 ):
@@ -154,7 +610,7 @@ async def get_organization_usage(
 @router.get("/settings", response_model=OrganizationSettingsResponse)
 async def get_organization_settings(
     auth_ctx: Annotated[
-        tuple[ClerkUserContext, Organization], Depends(require_org_admin)
+        tuple[AuthUserContext, Organization], Depends(require_org_admin)
     ],
 ):
     """Read workspace settings for the active organization (org:admin only)."""
@@ -166,16 +622,28 @@ async def get_organization_settings(
 async def update_organization_settings(
     payload: UpdateOrganizationSettingsRequest,
     auth_ctx: Annotated[
-        tuple[ClerkUserContext, Organization], Depends(require_org_admin)
+        tuple[AuthUserContext, Organization], Depends(require_org_admin)
     ],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Update workspace and guardrail settings (org:admin only)."""
     caller, org = auth_ctx
     updates = payload.model_dump(exclude_none=True)
+    if (
+        "llm_provider" in updates
+        and "llm_model" not in updates
+        and payload.llm_provider is not None
+    ):
+        updates["llm_model"] = DEFAULT_MODELS_BY_PROVIDER[payload.llm_provider]
+    if "llm_model" in updates and isinstance(updates["llm_model"], str):
+        cleaned_model = updates["llm_model"].strip()
+        if not cleaned_model:
+            raise HTTPException(
+                status_code=422, detail="llm_model cannot be empty or whitespace"
+            )
+        updates["llm_model"] = cleaned_model
     merged_settings: dict[str, Any] = {**org.settings, **updates}
 
-    # Validate merged guardrail fields against strict Pydantic bounds and invariants
     policy_keys = set(GuardrailPolicy.model_fields.keys())
     policy_input = {k: v for k, v in merged_settings.items() if k in policy_keys}
     try:
@@ -194,7 +662,7 @@ async def update_organization_settings(
     await audit_repo.record_event(
         org_id=org.id,
         actor_type="user",
-        actor_id=caller.user_id,
+        actor_id=caller.user_id_str,
         action="organization.settings_updated",
         target_type="organization",
         target_id=org.id,
@@ -206,6 +674,173 @@ async def update_organization_settings(
         id=str(updated_org.id),
         settings=updated_org.settings,
     )
+
+
+async def _serialize_provider_statuses(
+    db: AsyncSession, org: Organization
+) -> ModelProvidersStatusResponse:
+    cred_repo = SqlAlchemyCredentialRepository(db)
+    active_provider, active_model, statuses = await build_provider_statuses(
+        cred_repo, org
+    )
+    return ModelProvidersStatusResponse(
+        active_provider=active_provider,
+        active_model=active_model,
+        providers=[
+            ProviderKeyStatusResponse(
+                provider=s.provider,
+                label=s.label,
+                configured=s.configured,
+                has_env_fallback=s.has_env_fallback,
+                key_version=s.key_version,
+                updated_at=s.updated_at,
+                default_model=s.default_model,
+            )
+            for s in statuses
+        ],
+    )
+
+
+@router.get("/model-providers", response_model=ModelProvidersStatusResponse)
+async def get_organization_model_providers(
+    auth_ctx: Annotated[
+        tuple[AuthUserContext, Organization], Depends(require_org_admin)
+    ],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """List AI model provider key configuration status for the org (org:admin only)."""
+    _caller, org = auth_ctx
+    return await _serialize_provider_statuses(db, org)
+
+
+@router.put("/model-providers/{provider}", response_model=ModelProvidersStatusResponse)
+async def upsert_organization_model_provider(
+    provider: AIProvider,
+    payload: UpsertProviderKeyRequest,
+    request: Request,
+    auth_ctx: Annotated[
+        tuple[AuthUserContext, Organization], Depends(require_org_admin)
+    ],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Encrypt and store an API key for openai, anthropic, or openrouter."""
+    caller, org = auth_ctx
+    cleaned_key = payload.api_key.strip()
+    if len(cleaned_key) < 8 or any(ch.isspace() for ch in cleaned_key):
+        raise HTTPException(
+            status_code=422,
+            detail="API key must be at least 8 non-whitespace characters.",
+        )
+
+    cred_repo = SqlAlchemyCredentialRepository(db)
+    meta = await cred_repo.store_secret(
+        org_id=org.id,
+        name=credential_name_for_provider(provider),
+        credential_type=LLM_CREDENTIAL_TYPE,
+        plaintext=cleaned_key,
+    )
+
+    updated_org = org
+    if payload.set_active or not org.settings.get("llm_provider"):
+        chosen_model = (
+            payload.model.strip()
+            if payload.model and payload.model.strip()
+            else DEFAULT_MODELS_BY_PROVIDER[provider]
+        )
+        merged_settings = {
+            **org.settings,
+            "llm_provider": provider,
+            "llm_model": chosen_model,
+        }
+        updated_org = await SqlAlchemyOrganizationRepository(db).update_settings(
+            org.id, merged_settings
+        )
+
+    await SqlAlchemyAuditLogRepository(db).record_event(
+        org_id=org.id,
+        actor_type="user",
+        actor_id=caller.user_id_str,
+        action="model_provider_key.updated",
+        target_type="credential",
+        target_id=meta.id,
+        payload_after={
+            "provider": provider,
+            "key_version": meta.key_version,
+            "active_provider": updated_org.settings.get("llm_provider"),
+        },
+        ip_address=_client_ip(request),
+    )
+    await db.commit()
+    return await _serialize_provider_statuses(db, updated_org)
+
+
+@router.delete(
+    "/model-providers/{provider}", response_model=ModelProvidersStatusResponse
+)
+async def delete_organization_model_provider(
+    provider: AIProvider,
+    request: Request,
+    auth_ctx: Annotated[
+        tuple[AuthUserContext, Organization], Depends(require_org_admin)
+    ],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Revoke and delete a stored AI provider API key for the org."""
+    caller, org = auth_ctx
+    cred_repo = SqlAlchemyCredentialRepository(db)
+    creds = await cred_repo.list_by_org(org.id)
+    target_name = credential_name_for_provider(provider)
+    match = next(
+        (c for c in creds if c.repo_id is None and c.name == target_name), None
+    )
+    if match is None:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No stored API key found for provider '{provider}'.",
+        )
+
+    await cred_repo.revoke_secret(org.id, match.id)
+
+    updated_org = org
+    if org.settings.get("llm_provider") == provider:
+        remaining = {
+            c.name
+            for c in creds
+            if c.repo_id is None
+            and c.id != match.id
+            and c.name.startswith("llm_api_key:")
+        }
+        next_provider: AIProvider | None = next(
+            (
+                cand
+                for cand in ("anthropic", "openai", "openrouter")
+                if credential_name_for_provider(cand) in remaining  # type: ignore[arg-type]
+            ),
+            None,
+        )
+        new_settings = dict(org.settings)
+        if next_provider is not None:
+            new_settings["llm_provider"] = next_provider
+            new_settings["llm_model"] = DEFAULT_MODELS_BY_PROVIDER[next_provider]
+        else:
+            new_settings.pop("llm_provider", None)
+            new_settings.pop("llm_model", None)
+        updated_org = await SqlAlchemyOrganizationRepository(db).update_settings(
+            org.id, new_settings
+        )
+
+    await SqlAlchemyAuditLogRepository(db).record_event(
+        org_id=org.id,
+        actor_type="user",
+        actor_id=caller.user_id_str,
+        action="model_provider_key.deleted",
+        target_type="credential",
+        target_id=match.id,
+        payload_before={"provider": provider, "key_version": match.key_version},
+        ip_address=_client_ip(request),
+    )
+    await db.commit()
+    return await _serialize_provider_statuses(db, updated_org)
 
 
 def _to_rule_response(rule) -> ReviewRuleResponse:
@@ -227,7 +862,7 @@ def _to_rule_response(rule) -> ReviewRuleResponse:
 
 @router.get("/review-rules")
 async def list_organization_review_rules(
-    caller: Annotated[ClerkUserContext, Depends(get_current_clerk_user)],
+    caller: Annotated[AuthUserContext, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
@@ -253,7 +888,7 @@ async def list_organization_review_rules(
 async def create_organization_review_rule(
     payload: ReviewRuleCreateRequest,
     auth_ctx: Annotated[
-        tuple[ClerkUserContext, Organization], Depends(require_org_admin)
+        tuple[AuthUserContext, Organization], Depends(require_org_admin)
     ],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
@@ -267,7 +902,7 @@ async def create_organization_review_rule(
     try:
         created = await use_case.create_org_rule(
             org_id=org.id,
-            actor_id=caller.user_id,
+            actor_id=caller.user_id_str,
             title=payload.title,
             instruction=payload.instruction,
             severity=payload.severity,
@@ -287,7 +922,7 @@ async def update_organization_review_rule(
     rule_id: uuid.UUID,
     payload: ReviewRuleUpdateRequest,
     auth_ctx: Annotated[
-        tuple[ClerkUserContext, Organization], Depends(require_org_admin)
+        tuple[AuthUserContext, Organization], Depends(require_org_admin)
     ],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
@@ -302,7 +937,7 @@ async def update_organization_review_rule(
         updated = await use_case.update_org_rule(
             org_id=org.id,
             rule_id=rule_id,
-            actor_id=caller.user_id,
+            actor_id=caller.user_id_str,
             title=payload.title,
             instruction=payload.instruction,
             severity=payload.severity,
@@ -323,7 +958,7 @@ async def update_organization_review_rule(
 async def delete_organization_review_rule(
     rule_id: uuid.UUID,
     auth_ctx: Annotated[
-        tuple[ClerkUserContext, Organization], Depends(require_org_admin)
+        tuple[AuthUserContext, Organization], Depends(require_org_admin)
     ],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
@@ -335,7 +970,7 @@ async def delete_organization_review_rule(
         audit_log_repo=SqlAlchemyAuditLogRepository(db),
     )
     try:
-        await use_case.delete_org_rule(org.id, rule_id, caller.user_id)
+        await use_case.delete_org_rule(org.id, rule_id, caller.user_id_str)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=exc.message) from exc
     except ValidationError as exc:

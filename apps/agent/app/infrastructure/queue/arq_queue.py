@@ -56,6 +56,36 @@ class ArqTaskQueue(TaskQueue):
             self._pool = None
             return None
 
+    async def enqueue_execute_task(
+        self,
+        org_id: uuid.UUID,
+        task_id: uuid.UUID,
+    ) -> str | None:
+        """Enqueue a new autonomous task execution job."""
+        args = (str(org_id), str(task_id))
+        job_id = f"execute:{task_id}:{uuid.uuid4().hex[:8]}"
+        pool = await self._get_pool()
+        if pool is not None:
+            try:
+                job = await pool.enqueue_job(
+                    "execute_task_job",
+                    *args,
+                    _job_id=job_id,
+                )
+                job_id = job.job_id if job else job_id
+            except Exception as exc:
+                logger.warning("Failed to enqueue ARQ execute job: %s", exc)
+
+        self.scheduled_jobs.append(
+            ScheduledJobRecord(
+                job_name="execute_task_job",
+                args=args,
+                defer_by_seconds=None,
+                job_id=job_id,
+            )
+        )
+        return job_id
+
     async def enqueue_resume_task(
         self,
         org_id: uuid.UUID,

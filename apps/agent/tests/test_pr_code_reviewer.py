@@ -26,9 +26,6 @@ from app.domain.entities.pull_request_review import PullRequestReview
 from app.domain.entities.repository import Repository
 from app.domain.entities.task import Task
 from app.domain.exceptions import ConflictError, NotFoundError, WebhookSignatureError
-from app.infrastructure.db.repositories.organization_repository import (
-    SqlAlchemyOrganizationRepository,
-)
 from app.infrastructure.db.repositories.repository_repository import (
     SqlAlchemyRepositoryRepository,
 )
@@ -108,7 +105,7 @@ class InMemoryTaskRepository(TaskRepository):
         trigger_metadata: dict | None = None,
         base_branch: str = "main",
         branch_name: str | None = None,
-        created_by_clerk_user_id: str | None = None,
+        created_by_user_id: uuid.UUID | None = None,
     ) -> Task:
         task = Task(
             id=uuid.uuid4(),
@@ -154,6 +151,22 @@ class InMemoryTaskRepository(TaskRepository):
         page_size: int = 20,
     ):
         items = [t for t in self.tasks.values() if t.repo_id == repo_id]
+        return items, len(items)
+
+    async def list_by_org(
+        self,
+        org_id: uuid.UUID,
+        *,
+        statuses: list[str] | None = None,
+        search: str | None = None,
+        page: int = 1,
+        page_size: int = 20,
+    ):
+        items = [
+            t
+            for t in self.tasks.values()
+            if t.org_id == org_id and (not statuses or t.status in statuses)
+        ]
         return items, len(items)
 
     async def update_status(
@@ -1232,13 +1245,19 @@ async def test_reviews_api_endpoints_integration(
     client: AsyncClient, db_session: AsyncSession
 ):
     """Test Pull Request Reviews REST API endpoints (AC-5)."""
-    org_repo = SqlAlchemyOrganizationRepository(db_session)
+    from app.core.config import settings
+    from tests.auth_test_helpers import (
+        create_test_user_and_org,
+        generate_ed25519_keypair,
+        make_auth_jwt,
+    )
+
     repo_repo = SqlAlchemyRepositoryRepository(db_session)
 
-    org = await org_repo.create_or_update(
-        clerk_org_id=f"org_{uuid.uuid4().hex[:12]}",
-        name="Review API Test Org",
-        slug=f"review-api-{uuid.uuid4().hex[:8]}",
+    user, org, _membership, session = await create_test_user_and_org(
+        db_session,
+        org_name="Review API Test Org",
+        org_slug=f"review-api-{uuid.uuid4().hex[:8]}",
     )
     repo = await repo_repo.create(
         org_id=org.id,
@@ -1253,14 +1272,17 @@ async def test_reviews_api_endpoints_integration(
     pr_num = 123
 
     # Mock GitHubService for trigger endpoint
-    from app.core.config import settings
-    from tests.clerk_test_helpers import generate_rsa_keypair, make_clerk_jwt
-
-    priv_pem, pub_pem = generate_rsa_keypair()
-    token = make_clerk_jwt(priv_pem, clerk_org_id=org.clerk_org_id)
+    priv_pem, pub_pem = generate_ed25519_keypair()
+    token = make_auth_jwt(
+        priv_pem,
+        user_id=user.id,
+        session_id=session.id,
+        org_id=org.id,
+        org_role="org:admin",
+    )
     auth_headers = {"Authorization": f"Bearer {token}"}
-    old_key = settings.CLERK_JWT_KEY
-    settings.CLERK_JWT_KEY = pub_pem
+    old_key = settings.AUTH_JWT_PUBLIC_KEY
+    settings.AUTH_JWT_PUBLIC_KEY = pub_pem
 
     with (
         patch(
@@ -1331,4 +1353,4 @@ async def test_reviews_api_endpoints_integration(
             )
             assert res_404.status_code == 404
         finally:
-            settings.CLERK_JWT_KEY = old_key
+            settings.AUTH_JWT_PUBLIC_KEY = old_key

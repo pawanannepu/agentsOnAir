@@ -17,9 +17,11 @@ class ForgeCoderAgent(ForgeAgent):
         self,
         api_key: str | None = None,
         model: str = "claude-sonnet-4",
+        provider: str = "anthropic",
     ) -> None:
         self._api_key = api_key
         self._model = model
+        self._provider = provider
 
     async def run_cycle(
         self,
@@ -103,7 +105,7 @@ class ForgeCoderAgent(ForgeAgent):
             steps_taken=steps_taken,
             test_output=test_res.stdout or test_res.stderr,
             diff=diff,
-            provider="anthropic",
+            provider=self._provider,
             model=model_name,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
@@ -122,9 +124,11 @@ class ReviewerCriticAgent(ReviewerCritic):
         self,
         api_key: str | None = None,
         model: str = "claude-sonnet-4",
+        provider: str = "anthropic",
     ) -> None:
         self._api_key = api_key
         self._model = model
+        self._provider = provider
 
     @staticmethod
     def build_custom_prompt_context(task_context: dict) -> str:
@@ -262,7 +266,7 @@ class ReviewerCriticAgent(ReviewerCritic):
             findings=findings,
             blocking_count=blocking_count,
             non_blocking_count=non_blocking_count,
-            provider="anthropic",
+            provider=self._provider,
             model=model_name,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,

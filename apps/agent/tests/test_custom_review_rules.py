@@ -66,25 +66,33 @@ from app.infrastructure.llm.task_graph import (
     PostgresTaskCheckpointSaver,
     build_task_cycle_graph,
 )
-from tests.clerk_test_helpers import generate_rsa_keypair, make_clerk_jwt
+from tests.auth_test_helpers import (
+    add_test_member,
+    create_test_user_and_org,
+    generate_ed25519_keypair,
+    make_auth_jwt,
+)
 
-_PRIV_PEM, _PUB_PEM = generate_rsa_keypair()
+_PRIV_PEM, _PUB_PEM = generate_ed25519_keypair()
+_ORG_ROLE_ACTORS: dict[uuid.UUID, dict[str, tuple[uuid.UUID, uuid.UUID]]] = {}
 
 
 @pytest.fixture(autouse=True)
-def _configure_clerk_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "CLERK_JWT_KEY", _PUB_PEM)
+def _configure_auth_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "AUTH_JWT_PUBLIC_KEY", _PUB_PEM)
 
 
 def _auth_headers(
-    clerk_org_id: str,
+    org_id: uuid.UUID,
     org_role: str = "org:member",
-    user_id: str = "user_spec9_1",
 ) -> dict[str, str]:
-    token = make_clerk_jwt(
+    actors = _ORG_ROLE_ACTORS[org_id]
+    user_id, session_id = actors[org_role]
+    token = make_auth_jwt(
         _PRIV_PEM,
         user_id=user_id,
-        clerk_org_id=clerk_org_id,
+        session_id=session_id,
+        org_id=org_id,
         org_role=org_role,
     )
     return {"Authorization": f"Bearer {token}"}
@@ -101,15 +109,22 @@ async def _seed_org_and_repo(
     slug_suffix: str | None = None,
 ) -> tuple[OrganizationModel, RepositoryModel]:
     suffix = slug_suffix or uuid.uuid4().hex[:8]
-    org = OrganizationModel(
-        clerk_org_id=f"org_clerk_{suffix}",
-        name=f"Org {suffix}",
-        slug=f"org-{suffix}",
+    admin_u, org_entity, _am, s_admin = await create_test_user_and_org(
+        db,
+        org_name=f"Org {suffix}",
+        org_slug=f"org-{suffix}",
+        role="org:admin",
         github_installation_id=9001,
-        settings={},
     )
-    db.add(org)
-    await db.flush()
+    member_u, _mm, s_member = await add_test_member(
+        db, org_id=org_entity.id, role="org:member"
+    )
+    _ORG_ROLE_ACTORS[org_entity.id] = {
+        "org:admin": (admin_u.id, s_admin.id),
+        "org:member": (member_u.id, s_member.id),
+    }
+    org = await db.get(OrganizationModel, org_entity.id)
+    assert org is not None
 
     repo = RepositoryModel(
         org_id=org.id,
@@ -159,10 +174,8 @@ async def test_rules_crud_overrides_25_cap_and_rbac(
     org, repo = await _seed_org_and_repo(db_session)
     await db_session.commit()
 
-    admin_hdrs = _auth_headers(org.clerk_org_id, org_role="org:admin", user_id="u_adm")
-    member_hdrs = _auth_headers(
-        org.clerk_org_id, org_role="org:member", user_id="u_mem"
-    )
+    admin_hdrs = _auth_headers(org.id, org_role="org:admin")
+    member_hdrs = _auth_headers(org.id, org_role="org:member")
 
     # Non-admin receives 403 on write, 200 on read
     forbidden = await client.post(
@@ -333,7 +346,7 @@ async def test_example_prs_github_http_redaction_and_cap(
     """Verify GitHub HTTP PR fetch, mismatch 422, redaction, and 5-PR cap."""
     org, repo = await _seed_org_and_repo(db_session)
     await db_session.commit()
-    admin_hdrs = _auth_headers(org.clerk_org_id, org_role="org:admin")
+    admin_hdrs = _auth_headers(org.id, org_role="org:admin")
 
     big_body_lines = "\n".join(f"+line_{idx} = 'value_{idx}'" for idx in range(700))
     sample_diff = (
@@ -582,8 +595,8 @@ async def test_feedback_learning_idempotency_webhooks_and_comment_backfill(
     assert findings[0].github_comment_id == 555001
 
     # 2. Console feedback + idempotency + progression to dampened -> suppressed
-    member_hdrs = _auth_headers(org.clerk_org_id, org_role="org:member")
-    admin_hdrs = _auth_headers(org.clerk_org_id, org_role="org:admin")
+    member_hdrs = _auth_headers(org.id, org_role="org:member")
+    admin_hdrs = _auth_headers(org.id, org_role="org:admin")
 
     # Dismiss finding 0 twice -> count stays 1 (idempotent)
     r1 = await client.post(
@@ -1064,7 +1077,7 @@ async def test_analytics_overview_sql_percentiles_costs_and_errors(
     )
     await db_session.commit()
 
-    member_hdrs = _auth_headers(org.clerk_org_id, org_role="org:member")
+    member_hdrs = _auth_headers(org.id, org_role="org:member")
 
     # Invalid days -> 422
     bad_days = await client.get(
@@ -1222,13 +1235,13 @@ async def test_org_and_repo_rule_updates_deletes_and_cap_edge_cases(
     org, repo = await _seed_org_and_repo(db_session)
     await db_session.commit()
 
-    admin_hdrs = _auth_headers(org.clerk_org_id, org_role="org:admin", user_id="u_adm")
-    member_hdrs = _auth_headers(
-        org.clerk_org_id, org_role="org:member", user_id="u_mem"
-    )
+    admin_hdrs = _auth_headers(org.id, org_role="org:admin")
+    member_hdrs = _auth_headers(org.id, org_role="org:member")
 
     # Token without org claim -> 403 org_missing
-    no_org_token = make_clerk_jwt(_PRIV_PEM, user_id="u_noorg", clerk_org_id=None)
+    no_org_token = make_auth_jwt(
+        _PRIV_PEM, user_id=uuid.uuid4(), org_id=None, org_role=None
+    )
     missing_org_res = await client.get(
         "/api/v1/organizations/review-rules",
         headers={"Authorization": f"Bearer {no_org_token}"},
@@ -1382,8 +1395,8 @@ async def test_example_prs_conflicts_validation_delete_and_diff_truncation(
     """Verify example PR 409, 422 parsing, DELETE cap release, and diff split (AC-2)."""
     org, repo = await _seed_org_and_repo(db_session)
     await db_session.commit()
-    admin_hdrs = _auth_headers(org.clerk_org_id, org_role="org:admin")
-    member_hdrs = _auth_headers(org.clerk_org_id, org_role="org:member")
+    admin_hdrs = _auth_headers(org.id, org_role="org:admin")
+    member_hdrs = _auth_headers(org.id, org_role="org:member")
 
     # Unit checks for parse_example_pr_input and multi-file header-preserving truncation
     with pytest.raises(ValidationError):
@@ -1589,8 +1602,8 @@ async def test_feedback_toggling_bare_dismissal_and_admin_pref_validation(
     db_session.add(finding)
     await db_session.commit()
 
-    member_hdrs = _auth_headers(org.clerk_org_id, org_role="org:member")
-    admin_hdrs = _auth_headers(org.clerk_org_id, org_role="org:admin")
+    member_hdrs = _auth_headers(org.id, org_role="org:member")
+    admin_hdrs = _auth_headers(org.id, org_role="org:admin")
 
     # 1. Bare dismissal (no remember, no reason) -> not injectable at streak 1
     r_bare = await client.post(
@@ -1681,7 +1694,7 @@ async def test_feedback_toggling_bare_dismissal_and_admin_pref_validation(
     assert detail_res.json()["findings"][0]["feedback_state"] == "accepted"
 
     # Cross-org finding feedback -> 404
-    other_hdrs = _auth_headers(other_org.clerk_org_id, org_role="org:admin")
+    other_hdrs = _auth_headers(other_org.id, org_role="org:admin")
     assert (
         await client.post(
             f"/api/v1/reviews/findings/{finding.id}/feedback",
@@ -2349,7 +2362,7 @@ async def test_analytics_overview_empty_org_auth_and_clamped_pause(
     )
     await db_session.commit()
 
-    member_hdrs = _auth_headers(org.clerk_org_id, org_role="org:member")
+    member_hdrs = _auth_headers(org.id, org_role="org:member")
     res = await client.get("/api/v1/analytics/overview?days=90", headers=member_hdrs)
     assert res.status_code == 200
     data = res.json()

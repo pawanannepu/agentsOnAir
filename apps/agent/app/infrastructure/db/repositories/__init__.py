@@ -6,6 +6,9 @@ from app.infrastructure.db.repositories.audit_log_repository import (
 from app.infrastructure.db.repositories.credential_repository import (
     SqlAlchemyCredentialRepository,
 )
+from app.infrastructure.db.repositories.organization_membership_repository import (
+    SqlAlchemyOrganizationMembershipRepository,
+)
 from app.infrastructure.db.repositories.organization_repository import (
     SqlAlchemyOrganizationRepository,
 )
@@ -24,14 +27,19 @@ from app.infrastructure.db.repositories.task_repository import (
 from app.infrastructure.db.repositories.task_run_repository import (
     SqlAlchemyTaskRunRepository,
 )
+from app.infrastructure.db.repositories.user_repository import (
+    SqlAlchemyUserRepository,
+)
 
 __all__ = [
     "SqlAlchemyAuditLogRepository",
     "SqlAlchemyCredentialRepository",
+    "SqlAlchemyOrganizationMembershipRepository",
     "SqlAlchemyOrganizationRepository",
     "SqlAlchemyRepositoryRepository",
     "SqlAlchemyReviewIterationRepository",
     "SqlAlchemySandboxRunRepository",
     "SqlAlchemyTaskRepository",
     "SqlAlchemyTaskRunRepository",
+    "SqlAlchemyUserRepository",
 ]

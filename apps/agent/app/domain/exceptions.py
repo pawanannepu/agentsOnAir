@@ -52,6 +52,26 @@ class AuthenticationError(DomainError):
     """Raised when caller authentication credentials are missing or invalid."""
 
 
+class AuthorizationError(DomainError):
+    """Raised when an authenticated caller lacks permission or active tenant scope."""
+
+    def __init__(self, message: str, code: str = "forbidden") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+class RateLimitError(DomainError):
+    """Raised when an authentication or verification rate limit is exceeded."""
+
+    def __init__(
+        self,
+        message: str = "Too many attempts. Please try again later.",
+        retry_after_seconds: int = 900,
+    ) -> None:
+        super().__init__(message)
+        self.retry_after_seconds = retry_after_seconds
+
+
 class ConfigurationError(DomainError):
     """Raised when a required server secret or provider key is not configured."""
 

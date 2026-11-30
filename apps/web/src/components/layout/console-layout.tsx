@@ -6,17 +6,24 @@ import { Header } from "./header";
 import { BreadcrumbProvider } from "./breadcrumb-context";
 import { OrgRecoveryDialog } from "./org-recovery-dialog";
 import { CommandDialog } from "@/components/ui/command-dialog";
+import type { SidebarOrgSummary, SidebarUserSummary } from "@/lib/auth-server";
 
 export interface ConsoleLayoutProps {
   children: React.ReactNode;
   activeRunCount?: number;
   initialCollapsed?: boolean;
+  initialUser?: SidebarUserSummary | null;
+  initialActiveOrg?: SidebarOrgSummary | null;
+  initialOrgs?: SidebarOrgSummary[];
 }
 
 export function ConsoleLayout({
   children,
   activeRunCount = 0,
   initialCollapsed = false,
+  initialUser = null,
+  initialActiveOrg = null,
+  initialOrgs = [],
 }: ConsoleLayoutProps) {
   const [commandOpen, setCommandOpen] = React.useState(false);
 
@@ -32,6 +39,9 @@ export function ConsoleLayout({
           <Sidebar
             activeRunCount={activeRunCount}
             initialCollapsed={initialCollapsed}
+            initialUser={initialUser}
+            initialActiveOrg={initialActiveOrg}
+            initialOrgs={initialOrgs}
           />
         </React.Suspense>
 

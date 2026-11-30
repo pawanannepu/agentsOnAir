@@ -3,33 +3,39 @@
 import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { OrganizationSwitcher, UserButton } from "@clerk/nextjs";
 import {
   Terminal,
   FolderGit2,
   Settings,
   ChevronLeft,
   ChevronRight,
-  ShieldCheck,
   Bot,
-  Building2,
   GitPullRequest,
   BarChart3,
+  UserCircle2,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
-import { isClerkPublishableKeyConfigured } from "@/lib/clerk-config";
+import { OrganizationSwitcher } from "@/components/layout/org-switcher";
+import { ProfileSecurityModal } from "@/components/layout/profile-security-modal";
+import type { SidebarOrgSummary, SidebarUserSummary } from "@/lib/auth-server";
 
 const SIDEBAR_COOKIE = "aoa_sidebar_state";
 
 export interface SidebarProps {
   activeRunCount?: number;
   initialCollapsed?: boolean;
+  initialUser?: SidebarUserSummary | null;
+  initialActiveOrg?: SidebarOrgSummary | null;
+  initialOrgs?: SidebarOrgSummary[];
 }
 
 export function Sidebar({
   activeRunCount = 0,
   initialCollapsed = false,
+  initialUser = null,
+  initialActiveOrg = null,
+  initialOrgs = [],
 }: SidebarProps) {
   const pathname = usePathname();
   const isCookieCollapsed = React.useSyncExternalStore(
@@ -46,13 +52,24 @@ export function Sidebar({
   const isCollapsed =
     userCollapsed !== null ? userCollapsed : isCookieCollapsed;
 
+  const [userOverride, setUserOverride] =
+    React.useState<SidebarUserSummary | null>(null);
+  const [activeOrgOverride, setActiveOrgOverride] =
+    React.useState<SidebarOrgSummary | null>(null);
+  const [orgsOverride, setOrgsOverride] = React.useState<
+    SidebarOrgSummary[] | null
+  >(null);
+  const [profileOpen, setProfileOpen] = React.useState(false);
+
+  const user = userOverride ?? initialUser;
+  const activeOrg = activeOrgOverride ?? initialActiveOrg;
+  const orgs = orgsOverride ?? initialOrgs;
+
   const toggleCollapse = () => {
     const nextState = !isCollapsed;
     setUserCollapsed(nextState);
     document.cookie = `${SIDEBAR_COOKIE}=${nextState ? "collapsed" : "expanded"}; path=/; max-age=31536000; SameSite=Lax`;
   };
-
-  const clerkConfigured = isClerkPublishableKeyConfigured();
 
   const navItems = [
     {
@@ -82,6 +99,10 @@ export function Sidebar({
       icon: Settings,
     },
   ];
+
+  const userDisplay =
+    user?.display_name?.trim() ||
+    (user?.username ? `@${user.username}` : "Account");
 
   return (
     <aside
@@ -122,42 +143,15 @@ export function Sidebar({
           isCollapsed ? "px-2 py-2 flex justify-center" : "px-3 py-2.5"
         )}
       >
-        {clerkConfigured ? (
-          <OrganizationSwitcher
-            hidePersonal
-            afterCreateOrganizationUrl="/tasks"
-            afterSelectOrganizationUrl="/tasks"
-            appearance={{
-              elements: {
-                rootBox: isCollapsed ? "w-10 flex justify-center" : "w-full",
-                organizationSwitcherTrigger: isCollapsed
-                  ? "w-10 h-9 justify-center p-1 border border-border rounded-lg bg-zinc-900/60"
-                  : "w-full justify-between rounded-lg border border-border bg-zinc-900/60 px-2.5 py-1.5 text-xs text-foreground hover:bg-accent/60 transition-colors",
-                organizationPreviewTextContainer: isCollapsed
-                  ? "hidden"
-                  : undefined,
-                organizationSwitcherTriggerIcon: isCollapsed
-                  ? "hidden"
-                  : "text-muted-foreground",
-              },
-            }}
-          />
-        ) : (
-          <div
-            className={cn(
-              "flex items-center gap-2 rounded-lg border border-border bg-zinc-900/50 text-xs text-muted-foreground",
-              isCollapsed ? "h-9 w-9 justify-center" : "px-2.5 py-1.5"
-            )}
-            title="Local workspace (Clerk placeholder mode)"
-          >
-            <Building2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
-            {!isCollapsed && (
-              <span className="truncate font-mono text-[11px]">
-                Local Workspace
-              </span>
-            )}
-          </div>
-        )}
+        <OrganizationSwitcher
+          activeOrg={activeOrg}
+          orgs={orgs}
+          isCollapsed={isCollapsed}
+          onOrgsChanged={(nextActive, nextOrgs) => {
+            setActiveOrgOverride(nextActive);
+            setOrgsOverride(nextOrgs);
+          }}
+        />
       </div>
 
       {/* Navigation links */}
@@ -217,26 +211,21 @@ export function Sidebar({
         </div>
       )}
 
-      {/* Sidebar footer with UserButton and collapse toggle */}
+      {/* Sidebar footer with Profile & Security trigger and collapse toggle */}
       <div className="border-t border-border p-2 flex items-center justify-between gap-2">
-        {clerkConfigured ? (
-          <div
-            className={cn(
-              "flex items-center gap-2 min-w-0",
-              isCollapsed ? "hidden" : "pl-1"
-            )}
+        {!isCollapsed && (
+          <button
+            type="button"
+            onClick={() => setProfileOpen(true)}
+            aria-label="Open profile and security settings"
+            className="flex items-center gap-2 min-w-0 flex-1 rounded-md px-2 py-1.5 text-left text-xs text-foreground hover:bg-accent/60 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <UserButton showName />
-          </div>
-        ) : (
-          !isCollapsed && (
-            <div className="flex items-center gap-2 pl-2">
-              <ShieldCheck className="h-4 w-4 text-zinc-500" />
-              <span className="text-[11px] text-muted-foreground font-mono">
-                WCAG AA
-              </span>
-            </div>
-          )
+            <UserCircle2
+              className="h-4 w-4 text-emerald-400 shrink-0"
+              aria-hidden="true"
+            />
+            <span className="truncate font-medium">{userDisplay}</span>
+          </button>
         )}
         <Button
           variant="ghost"
@@ -256,6 +245,13 @@ export function Sidebar({
           )}
         </Button>
       </div>
+
+      <ProfileSecurityModal
+        open={profileOpen}
+        onOpenChange={setProfileOpen}
+        initialUser={user}
+        onUserUpdated={(updated) => setUserOverride(updated)}
+      />
     </aside>
   );
 }

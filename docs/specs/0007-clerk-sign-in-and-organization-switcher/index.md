@@ -1,7 +1,7 @@
 # 0007. Clerk sign in, route protection, and PostgreSQL organization sync
 
 **Date**: 2026-11-26
-**Status**: In Progress
+**Status**: Superseded by [0010](../0010-self-hosted-authentication-and-organization-switcher/index.md)
 
 ## Summary
 

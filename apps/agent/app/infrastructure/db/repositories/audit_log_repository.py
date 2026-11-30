@@ -34,7 +34,7 @@ class SqlAlchemyAuditLogRepository(AuditLogRepository):
 
     async def record_event(
         self,
-        org_id: uuid.UUID,
+        org_id: uuid.UUID | None,
         actor_type: str,
         actor_id: str,
         action: str,

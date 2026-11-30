@@ -8,23 +8,24 @@ from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.event import ServerSentEvent
 from sse_starlette.sse import EventSourceResponse
 
 from app.api.dependencies.auth import (
     authorize_task_org,
-    get_current_clerk_user,
+    get_current_user,
     require_org_admin,
     resolve_caller_org,
 )
-from app.core.clerk_auth import ClerkUserContext
+from app.core.auth import AuthUserContext
 from app.domain.entities.organization import Organization
 from app.domain.exceptions import ConcurrencyError, NotFoundError
 from app.domain.services.policy_evaluator import PolicyEvaluator
 from app.infrastructure.db.models.repository import RepositoryModel
 from app.infrastructure.db.models.sandbox_run import SandboxRunModel
+from app.infrastructure.db.models.task import TaskModel
 from app.infrastructure.db.models.task_run import TaskRunModel
 from app.infrastructure.db.repositories.audit_log_repository import (
     SqlAlchemyAuditLogRepository,
@@ -155,13 +156,127 @@ class TranscriptResponse(BaseModel):
     total_lines: int
 
 
+class TaskListItemResponse(BaseModel):
+    id: uuid.UUID
+    org_id: uuid.UUID
+    repo_id: uuid.UUID
+    repo_full_name: str
+    title: str
+    description: str
+    status: str
+    trigger_type: str
+    base_branch: str
+    branch_name: str | None = None
+    pr_number: int | None = None
+    pr_url: str | None = None
+    created_at: str
+    updated_at: str
+
+
+class TaskListResponse(BaseModel):
+    items: list[TaskListItemResponse]
+    total: int
+    limit: int
+    offset: int
+    counts: dict[str, int]
+
+
+@router.get("", response_model=TaskListResponse)
+async def list_tasks(
+    db: Annotated[AsyncSession, Depends(get_db)],
+    caller: Annotated[AuthUserContext, Depends(get_current_user)],
+    status: Annotated[str | None, Query()] = None,
+    q: Annotated[str | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 50,
+    offset: Annotated[int, Query(ge=0)] = 0,
+):
+    """List tasks for the active organization with status counts."""
+    org = await resolve_caller_org(caller, db)
+    statuses = (
+        [s.strip() for s in status.split(",") if s.strip()]
+        if status and status.strip().lower() != "all"
+        else None
+    )
+
+    task_repo = SqlAlchemyTaskRepository(db)
+    page = (offset // limit) + 1
+    tasks, total = await task_repo.list_by_org(
+        org.id,
+        statuses=statuses,
+        search=q,
+        page=page,
+        page_size=limit,
+    )
+
+    repo_ids = {t.repo_id for t in tasks}
+    repo_names: dict[uuid.UUID, str] = {}
+    if repo_ids:
+        repo_rows = (
+            await db.execute(
+                select(RepositoryModel.id, RepositoryModel.full_name).where(
+                    RepositoryModel.org_id == org.id,
+                    RepositoryModel.id.in_(repo_ids),
+                )
+            )
+        ).all()
+        repo_names = {row[0]: row[1] for row in repo_rows}
+
+    count_rows = (
+        await db.execute(
+            select(TaskModel.status, func.count(TaskModel.id))
+            .where(
+                TaskModel.org_id == org.id,
+                TaskModel.deleted_at.is_(None),
+            )
+            .group_by(TaskModel.status)
+        )
+    ).all()
+    counts = {row[0]: int(row[1]) for row in count_rows}
+
+    items = [
+        TaskListItemResponse(
+            id=t.id,
+            org_id=t.org_id,
+            repo_id=t.repo_id,
+            repo_full_name=repo_names.get(t.repo_id, "unknown/repo"),
+            title=t.title,
+            description=t.description,
+            status=t.status,
+            trigger_type=t.trigger_type,
+            base_branch=t.base_branch,
+            branch_name=t.branch_name,
+            pr_number=t.pr_number,
+            pr_url=t.pr_url,
+            created_at=(
+                t.created_at.isoformat()
+                if t.created_at
+                else datetime.now(UTC).isoformat()
+            ),
+            updated_at=(
+                t.updated_at.isoformat()
+                if t.updated_at
+                else datetime.now(UTC).isoformat()
+            ),
+        )
+        for t in tasks
+    ]
+
+    return TaskListResponse(
+        items=items,
+        total=total,
+        limit=limit,
+        offset=offset,
+        counts=counts,
+    )
+
+
 @router.post("", response_model=dict)
 async def create_task(
     payload: CreateTaskRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
-    caller: Annotated[ClerkUserContext, Depends(get_current_clerk_user)],
+    caller: Annotated[AuthUserContext, Depends(get_current_user)],
 ):
-    """Create a new autonomous task."""
+    """Create and enqueue a new autonomous task."""
     org = await resolve_caller_org(caller, db, requested_org_id=payload.org_id)
 
     repo_stmt = select(RepositoryModel).where(
@@ -181,7 +296,10 @@ async def create_task(
         description=payload.description,
         trigger_type="manual_console",
         base_branch=payload.base_branch,
+        created_by_user_id=caller.user_id,
     )
+    await db.commit()
+    await get_task_queue().enqueue_execute_task(org.id, task.id)
     return {"id": str(task.id), "status": task.status}
 
 
@@ -189,7 +307,7 @@ async def create_task(
 async def get_task(
     task_id: uuid.UUID,
     db: Annotated[AsyncSession, Depends(get_db)],
-    caller: Annotated[ClerkUserContext, Depends(get_current_clerk_user)],
+    caller: Annotated[AuthUserContext, Depends(get_current_user)],
     org_id: Annotated[uuid.UUID | None, Query()] = None,
 ):
     """Retrieve task details, runs, pending approvals, and budget summary."""
@@ -312,7 +430,7 @@ async def stream_task_events(
     task_id: uuid.UUID,
     request: Request,
     db: Annotated[AsyncSession, Depends(get_db)],
-    caller: Annotated[ClerkUserContext, Depends(get_current_clerk_user)],
+    caller: Annotated[AuthUserContext, Depends(get_current_user)],
     org_id: Annotated[uuid.UUID | None, Query()] = None,
     last_event_id: Annotated[str | None, Header(alias="Last-Event-ID")] = None,
     follow: Annotated[
@@ -383,7 +501,7 @@ async def intervene_task(
     task_id: uuid.UUID,
     payload: InterveneRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
-    caller: Annotated[ClerkUserContext, Depends(get_current_clerk_user)],
+    caller: Annotated[AuthUserContext, Depends(get_current_user)],
     org_id: Annotated[uuid.UUID | None, Query()] = None,
 ):
     """Submit developer guidance during task execution."""
@@ -400,7 +518,7 @@ async def intervene_task(
     intervention = await intervention_repo.create(
         org_id=org.id,
         task_id=task_id,
-        clerk_user_id=caller.user_id,
+        user_id=caller.user_id,
         intervention_type=payload.action_type,
         payload={"message": payload.message},
     )
@@ -408,7 +526,7 @@ async def intervene_task(
     await audit_repo.record_event(
         org_id=org.id,
         actor_type="user",
-        actor_id=caller.user_id,
+        actor_id=caller.user_id_str,
         action="task_intervention_submitted",
         target_type="task",
         target_id=task_id,
@@ -423,7 +541,7 @@ async def intervene_task(
             "node": "human_intervention",
             "action": payload.action_type,
             "message": payload.message,
-            "user_id": caller.user_id,
+            "user_id": caller.user_id_str,
         },
     )
 
@@ -436,7 +554,7 @@ async def respond_to_interruption(
     task_id: uuid.UUID,
     payload: RespondRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
-    caller: Annotated[ClerkUserContext, Depends(get_current_clerk_user)],
+    caller: Annotated[AuthUserContext, Depends(get_current_user)],
     org_id: Annotated[uuid.UUID | None, Query()] = None,
 ):
     """Respond to an agent clarification request with optimistic concurrency."""
@@ -468,7 +586,7 @@ async def respond_to_interruption(
     intervention = await intervention_repo.create(
         org_id=org.id,
         task_id=task_id,
-        clerk_user_id=caller.user_id,
+        user_id=caller.user_id,
         intervention_type="clarification_response",
         prompt_snapshot=prompt_snapshot,
         payload={
@@ -480,7 +598,7 @@ async def respond_to_interruption(
     await audit_repo.record_event(
         org_id=org.id,
         actor_type="user",
-        actor_id=caller.user_id,
+        actor_id=caller.user_id_str,
         action="task_interruption_answered",
         target_type="task",
         target_id=task_id,
@@ -523,7 +641,7 @@ async def decide_task_approval(
     approval_id: uuid.UUID,
     payload: ApprovalDecisionRequest,
     auth_ctx: Annotated[
-        tuple[ClerkUserContext, Organization], Depends(require_org_admin)
+        tuple[AuthUserContext, Organization], Depends(require_org_admin)
     ],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
@@ -561,7 +679,7 @@ async def decide_task_approval(
         task_id=task.id,
         approval_id=approval.id,
         decision=payload.decision,
-        decided_by_clerk_user_id=caller.user_id,
+        decided_by_user_id=caller.user_id,
         decision_note=payload.note,
     )
     if decided is None:
@@ -605,7 +723,7 @@ async def decide_task_approval(
         await audit_repo.record_event(
             org_id=org.id,
             actor_type="user",
-            actor_id=caller.user_id,
+            actor_id=caller.user_id_str,
             action="task_approval_approved",
             target_type="task_approval",
             target_id=approval.id,
@@ -659,7 +777,7 @@ async def decide_task_approval(
         await audit_repo.record_event(
             org_id=org.id,
             actor_type="user",
-            actor_id=caller.user_id,
+            actor_id=caller.user_id_str,
             action="task_approval_rejected",
             target_type="task_approval",
             target_id=approval.id,
@@ -694,7 +812,7 @@ async def abort_task(
     task_id: uuid.UUID,
     payload: AbortRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
-    caller: Annotated[ClerkUserContext, Depends(get_current_clerk_user)],
+    caller: Annotated[AuthUserContext, Depends(get_current_user)],
     org_id: Annotated[uuid.UUID | None, Query()] = None,
 ):
     """Abort an active or paused task."""
@@ -734,7 +852,7 @@ async def abort_task(
     await intervention_repo.create(
         org_id=org.id,
         task_id=task_id,
-        clerk_user_id=caller.user_id,
+        user_id=caller.user_id,
         intervention_type="abort",
         payload={"reason": payload.reason},
     )
@@ -742,7 +860,7 @@ async def abort_task(
     await audit_repo.record_event(
         org_id=org.id,
         actor_type="user",
-        actor_id=caller.user_id,
+        actor_id=caller.user_id_str,
         action="task_aborted",
         target_type="task",
         target_id=task_id,
@@ -756,7 +874,7 @@ async def abort_task(
         {
             "status": "cancelled",
             "reason": payload.reason,
-            "aborted_by": caller.user_id,
+            "aborted_by": caller.user_id_str,
         },
     )
 
@@ -768,7 +886,7 @@ async def abort_task(
 async def get_task_transcript(
     task_id: uuid.UUID,
     db: Annotated[AsyncSession, Depends(get_db)],
-    caller: Annotated[ClerkUserContext, Depends(get_current_clerk_user)],
+    caller: Annotated[AuthUserContext, Depends(get_current_user)],
     org_id: Annotated[uuid.UUID | None, Query()] = None,
     run_id: Annotated[uuid.UUID | None, Query()] = None,
 ):

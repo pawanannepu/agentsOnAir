@@ -28,15 +28,36 @@ describe("HomePage console overview component (AC-1, AC-6)", () => {
     expect(screen.getByText("Connected Repos")).toBeInTheDocument();
   });
 
-  it("renders recent execution tasks list with links", () => {
+  it("renders fresh empty state when no tasks exist", () => {
     render(<HomePage />);
 
     expect(
       screen.getByRole("heading", { level: 2, name: /Recent Execution Tasks/i })
     ).toBeInTheDocument();
+    expect(
+      screen.getByText("No recent execution tasks yet.")
+    ).toBeInTheDocument();
+  });
+
+  it("renders recent execution tasks when provided", () => {
+    render(
+      <HomePage
+        initialTasks={[
+          {
+            id: "018f6c38-8921-7000-8000-000000000001",
+            title: "feat(auth): integrate EdDSA self-hosted JWT verification",
+            repo: "agentsOnAir/core",
+            branch: "feat/self-hosted-auth",
+            status: "running",
+            duration: "2m 14s",
+            createdAt: "Just now",
+          },
+        ]}
+      />
+    );
 
     expect(
-      screen.getByText(/integrate Clerk JWKS JWT verification/i)
+      screen.getByText(/integrate EdDSA self-hosted JWT verification/i)
     ).toBeInTheDocument();
   });
 

@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies.auth import get_current_clerk_user, resolve_caller_org
+from app.api.dependencies.auth import get_current_user, resolve_caller_org
 from app.application.schemas.review_rules import (
     FindingFeedbackRequest,
     FindingFeedbackResponse,
@@ -16,7 +16,7 @@ from app.application.schemas.review_rules import (
     LearnedPreferenceResponse,
 )
 from app.application.use_cases.review_feedback import ReviewFeedbackUseCase
-from app.core.clerk_auth import ClerkUserContext
+from app.core.auth import AuthUserContext
 from app.core.config import settings
 from app.domain.exceptions import ConflictError, NotFoundError, ValidationError
 from app.infrastructure.db.models.pr_review_finding import PRReviewFindingModel
@@ -92,7 +92,7 @@ async def trigger_pr_review(
     repo_id: uuid.UUID,
     pr_number: int,
     db: Annotated[AsyncSession, Depends(get_db)],
-    caller: Annotated[ClerkUserContext, Depends(get_current_clerk_user)],
+    caller: Annotated[AuthUserContext, Depends(get_current_user)],
     payload: TriggerReviewRequest | None = None,
 ):
     """Trigger a full repository context code review for a pull request."""
@@ -152,7 +152,7 @@ async def list_pr_reviews(
     repo_id: uuid.UUID,
     pr_number: int,
     db: Annotated[AsyncSession, Depends(get_db)],
-    caller: Annotated[ClerkUserContext, Depends(get_current_clerk_user)],
+    caller: Annotated[AuthUserContext, Depends(get_current_user)],
     org_id: Annotated[uuid.UUID | None, Query()] = None,
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
@@ -206,7 +206,7 @@ async def list_pr_reviews(
 async def get_pr_review_detail(
     review_id: uuid.UUID,
     db: Annotated[AsyncSession, Depends(get_db)],
-    caller: Annotated[ClerkUserContext, Depends(get_current_clerk_user)],
+    caller: Annotated[AuthUserContext, Depends(get_current_user)],
     org_id: Annotated[uuid.UUID | None, Query()] = None,
 ):
     """Retrieve PR review details and structured findings."""
@@ -265,7 +265,7 @@ async def get_pr_review_detail(
 @router.get("/reviews", response_model=dict)
 async def list_organization_reviews(
     db: Annotated[AsyncSession, Depends(get_db)],
-    caller: Annotated[ClerkUserContext, Depends(get_current_clerk_user)],
+    caller: Annotated[AuthUserContext, Depends(get_current_user)],
     repo_id: Annotated[uuid.UUID | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 20,
     offset: Annotated[int, Query(ge=0)] = 0,
@@ -362,7 +362,7 @@ async def submit_finding_feedback(
     finding_id: uuid.UUID,
     payload: FindingFeedbackRequest,
     db: Annotated[AsyncSession, Depends(get_db)],
-    caller: Annotated[ClerkUserContext, Depends(get_current_clerk_user)],
+    caller: Annotated[AuthUserContext, Depends(get_current_user)],
 ):
     """Submit accepted or dismissed feedback for a review finding (any org member)."""
     org = await resolve_caller_org(caller, db)
@@ -375,7 +375,7 @@ async def submit_finding_feedback(
             finding_id=finding_id,
             feedback_type=payload.feedback_type,
             source="console",
-            actor_id=caller.user_id,
+            actor_id=caller.user_id_str,
             reason=payload.reason,
             remember_preference=payload.remember_preference,
         )

@@ -116,9 +116,11 @@ class CodeReviewAnalyzerNode:
         self,
         api_key: str | None = None,
         model: str = "claude-sonnet-4",
+        provider: str = "anthropic",
     ) -> None:
         self.api_key = api_key
         self.model = model
+        self.provider = provider
 
     def resolve_verdict(
         self,
@@ -224,7 +226,7 @@ class CodeReviewAnalyzerNode:
             findings=validated_findings,
             blocking_count=blocking_count,
             non_blocking_count=non_blocking_count,
-            provider="anthropic",
+            provider=self.provider,
             model=self.model,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,

@@ -21,7 +21,7 @@ class TaskApproval:
     expires_at: datetime
     action_payload: dict = field(default_factory=dict)
     consumed_at: datetime | None = None
-    decided_by_clerk_user_id: str | None = None
+    decided_by_user_id: uuid.UUID | None = None
     decision_note: str | None = None
     decided_at: datetime | None = None
     created_at: datetime | None = None

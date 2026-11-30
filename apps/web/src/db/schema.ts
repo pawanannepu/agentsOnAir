@@ -9,6 +9,7 @@ import {
   pgTable,
   text,
   timestamp,
+  unique,
   uniqueIndex,
   uuid,
   varchar,
@@ -24,7 +25,6 @@ export const organizations = pgTable(
   "organizations",
   {
     id: uuid("id").primaryKey(),
-    clerkOrgId: varchar("clerk_org_id", { length: 255 }).notNull().unique(),
     name: varchar("name", { length: 255 }).notNull(),
     slug: varchar("slug", { length: 255 }).notNull(),
     githubInstallationId: bigint("github_installation_id", { mode: "number" }),
@@ -41,6 +41,169 @@ export const organizations = pgTable(
     uniqueIndex("uq_organizations_slug_active")
       .on(table.slug)
       .where(sql`${table.deletedAt} IS NULL`),
+  ]
+);
+
+export const users = pgTable(
+  "users",
+  {
+    id: uuid("id").primaryKey(),
+    email: varchar("email", { length: 255 }).notNull(),
+    emailVerifiedAt: timestamp("email_verified_at", { withTimezone: true }),
+    username: varchar("username", { length: 64 }).notNull(),
+    passwordHash: text("password_hash"),
+    displayName: varchar("display_name", { length: 255 }),
+    avatarUrl: varchar("avatar_url", { length: 512 }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    deletedAt: timestamp("deleted_at", { withTimezone: true }),
+  },
+  (table) => [
+    uniqueIndex("uq_users_email_active")
+      .on(sql`lower(${table.email})`)
+      .where(sql`${table.deletedAt} IS NULL`),
+    uniqueIndex("uq_users_username_active")
+      .on(sql`lower(${table.username})`)
+      .where(sql`${table.deletedAt} IS NULL`),
+  ]
+);
+
+export const oauthAccounts = pgTable(
+  "oauth_accounts",
+  {
+    id: uuid("id").primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    provider: varchar("provider", { length: 32 }).notNull(),
+    providerUserId: varchar("provider_user_id", { length: 255 }).notNull(),
+    providerEmail: varchar("provider_email", { length: 255 }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("ix_oauth_accounts_user_id").on(table.userId),
+    unique("uq_oauth_accounts_provider_user").on(
+      table.provider,
+      table.providerUserId
+    ),
+    unique("uq_oauth_accounts_user_provider").on(table.userId, table.provider),
+  ]
+);
+
+export const userSessions = pgTable(
+  "user_sessions",
+  {
+    id: uuid("id").primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    activeOrgId: uuid("active_org_id").references(() => organizations.id, {
+      onDelete: "set null",
+    }),
+    tokenHash: varchar("token_hash", { length: 64 }).notNull().unique(),
+    previousTokenHash: varchar("previous_token_hash", { length: 64 }),
+    rotatedAt: timestamp("rotated_at", { withTimezone: true }),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    lastSeenAt: timestamp("last_seen_at", { withTimezone: true }).notNull(),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    userAgent: varchar("user_agent", { length: 512 }),
+    ipAddress: varchar("ip_address", { length: 45 }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("ix_user_sessions_user_revoked").on(table.userId, table.revokedAt),
+    index("ix_user_sessions_previous_token_hash").on(table.previousTokenHash),
+  ]
+);
+
+export const authTokens = pgTable(
+  "auth_tokens",
+  {
+    id: uuid("id").primaryKey(),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    purpose: varchar("purpose", { length: 32 }).notNull(),
+    tokenHash: varchar("token_hash", { length: 64 }).notNull().unique(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    usedAt: timestamp("used_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("ix_auth_tokens_user_purpose").on(table.userId, table.purpose),
+  ]
+);
+
+export const organizationMemberships = pgTable(
+  "organization_memberships",
+  {
+    id: uuid("id").primaryKey(),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    userId: uuid("user_id")
+      .notNull()
+      .references(() => users.id, { onDelete: "cascade" }),
+    role: varchar("role", { length: 32 }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    unique("uq_organization_memberships_org_user").on(
+      table.orgId,
+      table.userId
+    ),
+    index("ix_organization_memberships_user_id").on(table.userId),
+  ]
+);
+
+export const organizationInvitations = pgTable(
+  "organization_invitations",
+  {
+    id: uuid("id").primaryKey(),
+    orgId: uuid("org_id")
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    invitedByUserId: uuid("invited_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
+    email: varchar("email", { length: 255 }).notNull(),
+    role: varchar("role", { length: 32 }).notNull(),
+    tokenHash: varchar("token_hash", { length: 64 }).notNull().unique(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    acceptedAt: timestamp("accepted_at", { withTimezone: true }),
+    revokedAt: timestamp("revoked_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("uq_organization_invitations_pending")
+      .on(table.orgId, sql`lower(${table.email})`)
+      .where(sql`${table.acceptedAt} IS NULL AND ${table.revokedAt} IS NULL`),
   ]
 );
 
@@ -143,7 +306,9 @@ export const tasks = pgTable(
     prUrl: varchar("pr_url", { length: 512 }),
     headCommitSha: varchar("head_commit_sha", { length: 40 }),
     prReviewStatus: varchar("pr_review_status", { length: 50 }),
-    createdByClerkUserId: varchar("created_by_clerk_user_id", { length: 255 }),
+    createdByUserId: uuid("created_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
     interruptionPrompt: text("interruption_prompt"),
     interruptionType: varchar("interruption_type", { length: 50 }),
     interruptionOptions: jsonb("interruption_options"),
@@ -259,9 +424,9 @@ export const auditLogs = pgTable(
   "audit_logs",
   {
     id: uuid("id").primaryKey(),
-    orgId: uuid("org_id")
-      .notNull()
-      .references(() => organizations.id, { onDelete: "restrict" }),
+    orgId: uuid("org_id").references(() => organizations.id, {
+      onDelete: "restrict",
+    }),
     actorType: varchar("actor_type", { length: 50 }).notNull(),
     actorId: varchar("actor_id", { length: 255 }).notNull(),
     action: varchar("action", { length: 100 }).notNull(),
@@ -323,7 +488,9 @@ export const taskInterventions = pgTable(
     taskRunId: uuid("task_run_id").references(() => taskRuns.id, {
       onDelete: "set null",
     }),
-    clerkUserId: varchar("clerk_user_id", { length: 255 }).notNull(),
+    userId: uuid("user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
     interventionType: varchar("intervention_type", { length: 50 }).notNull(),
     promptSnapshot: text("prompt_snapshot"),
     payload: jsonb("payload").notNull().default({}),
@@ -394,7 +561,9 @@ export const taskApprovals = pgTable(
     actionSummary: text("action_summary").notNull(),
     actionPayload: jsonb("action_payload").notNull().default({}),
     consumedAt: timestamp("consumed_at", { withTimezone: true }),
-    decidedByClerkUserId: varchar("decided_by_clerk_user_id", { length: 255 }),
+    decidedByUserId: uuid("decided_by_user_id").references(() => users.id, {
+      onDelete: "set null",
+    }),
     decisionNote: text("decision_note"),
     expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
     decidedAt: timestamp("decided_at", { withTimezone: true }),

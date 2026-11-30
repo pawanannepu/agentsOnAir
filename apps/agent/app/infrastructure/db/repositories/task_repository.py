@@ -3,7 +3,7 @@
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.ports.task_repository import TaskRepository
@@ -29,7 +29,7 @@ def _to_entity(model: TaskModel) -> Task:
         pr_url=model.pr_url,
         head_commit_sha=model.head_commit_sha,
         pr_review_status=model.pr_review_status,
-        created_by_clerk_user_id=model.created_by_clerk_user_id,
+        created_by_user_id=model.created_by_user_id,
         interruption_prompt=model.interruption_prompt,
         interruption_type=model.interruption_type,
         interruption_options=model.interruption_options,
@@ -56,7 +56,7 @@ class SqlAlchemyTaskRepository(TaskRepository):
         trigger_metadata: dict | None = None,
         base_branch: str = "main",
         branch_name: str | None = None,
-        created_by_clerk_user_id: str | None = None,
+        created_by_user_id: uuid.UUID | None = None,
     ) -> Task:
         # Validate repository belongs to this org
         repo_stmt = select(RepositoryModel).where(
@@ -79,7 +79,7 @@ class SqlAlchemyTaskRepository(TaskRepository):
             trigger_metadata=trigger_metadata or {},
             base_branch=base_branch,
             branch_name=branch_name,
-            created_by_clerk_user_id=created_by_clerk_user_id,
+            created_by_user_id=created_by_user_id,
         )
         self._session.add(model)
         await self._session.flush()
@@ -136,6 +136,46 @@ class SqlAlchemyTaskRepository(TaskRepository):
                 TaskModel.repo_id == repo_id,
                 TaskModel.deleted_at.is_(None),
             )
+            .order_by(TaskModel.created_at.desc())
+            .offset(offset)
+            .limit(page_size)
+        )
+        models = (await self._session.execute(list_stmt)).scalars().all()
+        return [_to_entity(m) for m in models], total
+
+    async def list_by_org(
+        self,
+        org_id: uuid.UUID,
+        *,
+        statuses: list[str] | None = None,
+        search: str | None = None,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> tuple[list[Task], int]:
+        """List active tasks for an organization with optional filters."""
+        conditions = [
+            TaskModel.org_id == org_id,
+            TaskModel.deleted_at.is_(None),
+        ]
+        if statuses:
+            conditions.append(TaskModel.status.in_(statuses))
+        if search and search.strip():
+            pattern = f"%{search.strip()}%"
+            conditions.append(
+                or_(
+                    TaskModel.title.ilike(pattern),
+                    TaskModel.branch_name.ilike(pattern),
+                    TaskModel.base_branch.ilike(pattern),
+                )
+            )
+
+        count_stmt = select(func.count(TaskModel.id)).where(*conditions)
+        total = (await self._session.execute(count_stmt)).scalar_one()
+
+        offset = max(0, (page - 1) * page_size)
+        list_stmt = (
+            select(TaskModel)
+            .where(*conditions)
             .order_by(TaskModel.created_at.desc())
             .offset(offset)
             .limit(page_size)

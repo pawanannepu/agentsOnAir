@@ -47,12 +47,10 @@ def test_organization_entity_slots_and_defaults():
     org_id = uuid.uuid4()
     org = Organization(
         id=org_id,
-        clerk_org_id="org_test_123",
         name="Test Org",
         slug="test-org",
     )
     assert org.id == org_id
-    assert org.clerk_org_id == "org_test_123"
     assert org.name == "Test Org"
     assert org.slug == "test-org"
     assert org.github_installation_id is None
@@ -188,7 +186,7 @@ def test_audit_log_entity_slots_and_defaults():
         id=log_id,
         org_id=org_id,
         actor_type="user",
-        actor_id="usr_clerk_123",
+        actor_id="user_selfhosted_123",
         action="repository.linked",
         target_type="repository",
         target_id=target_id,

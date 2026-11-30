@@ -33,8 +33,7 @@ async def test_review_iterations_crud(db_session: AsyncSession):
     task_run_repo = SqlAlchemyTaskRunRepository(db_session)
     review_repo = SqlAlchemyReviewIterationRepository(db_session)
 
-    org = await org_repo.create_or_update(
-        clerk_org_id=f"org_{uuid.uuid4().hex[:12]}",
+    org = await org_repo.create(
         name="Review Test Org",
         slug=f"rev-org-{uuid.uuid4().hex[:8]}",
     )
@@ -129,8 +128,7 @@ async def test_active_task_partial_unique_index(db_session: AsyncSession):
     repo_repo = SqlAlchemyRepositoryRepository(db_session)
     task_repo = SqlAlchemyTaskRepository(db_session)
 
-    org = await org_repo.create_or_update(
-        clerk_org_id=f"org_{uuid.uuid4().hex[:12]}",
+    org = await org_repo.create(
         name="Dup Test Org",
         slug=f"dup-org-{uuid.uuid4().hex[:8]}",
     )

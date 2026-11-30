@@ -23,7 +23,7 @@ class Task:
     pr_url: str | None = None
     head_commit_sha: str | None = None
     pr_review_status: str | None = None
-    created_by_clerk_user_id: str | None = None
+    created_by_user_id: uuid.UUID | None = None
     interruption_prompt: str | None = None
     interruption_type: str | None = None
     interruption_options: list | dict | None = None

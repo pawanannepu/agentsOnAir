@@ -1,16 +1,18 @@
 """Repository listing and per-repository guardrail override API endpoints."""
 
+import hashlib
 import uuid
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.encoders import jsonable_encoder
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from pydantic import ValidationError as PydanticValidationError
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies.auth import (
-    get_current_clerk_user,
+    get_current_user,
     require_org_admin,
     resolve_caller_org,
 )
@@ -34,11 +36,12 @@ from app.application.schemas.review_rules import (
 from app.application.use_cases.review_examples import ReviewExamplesUseCase
 from app.application.use_cases.review_feedback import ReviewFeedbackUseCase
 from app.application.use_cases.review_rules import ReviewRulesUseCase
-from app.core.clerk_auth import ClerkUserContext
+from app.core.auth import AuthUserContext
 from app.core.config import settings
 from app.domain.entities.organization import Organization
 from app.domain.exceptions import ConflictError, NotFoundError, ValidationError
 from app.domain.services.policy_evaluator import PolicyEvaluator
+from app.infrastructure.db.models.task import TaskModel
 from app.infrastructure.db.repositories.audit_log_repository import (
     SqlAlchemyAuditLogRepository,
 )
@@ -68,8 +71,17 @@ class RepositoryListItem(BaseModel):
     full_name: str
     default_branch: str
     is_private: bool
+    active_tasks: int = 0
     config: dict[str, Any]
     effective_policy: GuardrailPolicy
+
+
+class ConnectRepositoryRequest(BaseModel):
+    full_name: str = Field(..., min_length=3, max_length=255)
+    default_branch: str = Field("main", min_length=1, max_length=100)
+    is_private: bool = True
+    github_repo_id: int | None = Field(default=None, ge=1)
+    github_installation_id: int | None = Field(default=None, ge=0)
 
 
 class RepositoryListResponse(BaseModel):
@@ -92,9 +104,28 @@ class UpdateRepositoryGuardrailsResponse(BaseModel):
     effective_policy: GuardrailPolicy
 
 
+def _to_repo_list_item(
+    repo: Any, org: Organization, active_tasks: int = 0
+) -> RepositoryListItem:
+    return RepositoryListItem(
+        id=repo.id,
+        org_id=repo.org_id,
+        github_repo_id=repo.github_repo_id,
+        name=repo.name,
+        full_name=repo.full_name,
+        default_branch=repo.default_branch,
+        is_private=repo.is_private,
+        active_tasks=active_tasks,
+        config=repo.config,
+        effective_policy=GuardrailPolicy(
+            **PolicyEvaluator.merge_policy(org.settings, repo.config).to_dict()
+        ),
+    )
+
+
 @router.get("", response_model=RepositoryListResponse)
 async def list_repositories(
-    caller: Annotated[ClerkUserContext, Depends(get_current_clerk_user)],
+    caller: Annotated[AuthUserContext, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     offset: Annotated[int, Query(ge=0)] = 0,
@@ -105,20 +136,25 @@ async def list_repositories(
     page = (offset // limit) + 1
     repos, total = await repo_repo.list_by_org(org.id, page=page, page_size=limit)
 
+    active_counts: dict[uuid.UUID, int] = {}
+    if repos:
+        repo_ids = [r.id for r in repos]
+        rows = (
+            await db.execute(
+                select(TaskModel.repo_id, func.count(TaskModel.id))
+                .where(
+                    TaskModel.org_id == org.id,
+                    TaskModel.repo_id.in_(repo_ids),
+                    TaskModel.status.in_(["queued", "in_progress", "awaiting_input"]),
+                    TaskModel.deleted_at.is_(None),
+                )
+                .group_by(TaskModel.repo_id)
+            )
+        ).all()
+        active_counts = {row[0]: int(row[1]) for row in rows}
+
     items = [
-        RepositoryListItem(
-            id=r.id,
-            org_id=r.org_id,
-            github_repo_id=r.github_repo_id,
-            name=r.name,
-            full_name=r.full_name,
-            default_branch=r.default_branch,
-            is_private=r.is_private,
-            config=r.config,
-            effective_policy=GuardrailPolicy(
-                **PolicyEvaluator.merge_policy(org.settings, r.config).to_dict()
-            ),
-        )
+        _to_repo_list_item(r, org, active_tasks=active_counts.get(r.id, 0))
         for r in repos
     ]
     return RepositoryListResponse(
@@ -129,10 +165,129 @@ async def list_repositories(
     )
 
 
+@router.post("", response_model=RepositoryListItem, status_code=201)
+async def connect_repository(
+    payload: ConnectRepositoryRequest,
+    auth_ctx: Annotated[
+        tuple[AuthUserContext, Organization], Depends(require_org_admin)
+    ],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Connect a GitHub repository to the active organization (org:admin only)."""
+    caller, org = auth_ctx
+    cleaned = payload.full_name.strip().strip("/")
+    if cleaned.startswith("https://github.com/"):
+        cleaned = cleaned[len("https://github.com/") :].strip("/")
+    if cleaned.endswith(".git"):
+        cleaned = cleaned[:-4]
+
+    parts = [p for p in cleaned.split("/") if p]
+    if len(parts) != 2:
+        raise HTTPException(
+            status_code=422,
+            detail="Repository must be in 'owner/repo' format.",
+        )
+
+    repo_name = parts[1]
+    full_name = f"{parts[0]}/{repo_name}"
+
+    repo_repo = SqlAlchemyRepositoryRepository(db)
+    existing_repos, _ = await repo_repo.list_by_org(org.id, page=1, page_size=200)
+    if any(r.full_name.lower() == full_name.lower() for r in existing_repos):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Repository {full_name} is already connected.",
+        )
+
+    github_repo_id = payload.github_repo_id
+    if github_repo_id is None:
+        digest = hashlib.sha256(f"{org.id}:{full_name.lower()}".encode()).hexdigest()
+        github_repo_id = int(digest[:12], 16)
+
+    installation_id = (
+        payload.github_installation_id
+        if payload.github_installation_id is not None
+        else (org.github_installation_id or 0)
+    )
+
+    try:
+        created = await repo_repo.create(
+            org_id=org.id,
+            github_repo_id=github_repo_id,
+            github_installation_id=installation_id,
+            name=repo_name,
+            full_name=full_name,
+            default_branch=payload.default_branch.strip() or "main",
+            is_private=payload.is_private,
+        )
+    except ConflictError as exc:
+        raise HTTPException(status_code=409, detail=exc.message) from exc
+
+    await SqlAlchemyAuditLogRepository(db).record_event(
+        org_id=org.id,
+        actor_type="user",
+        actor_id=caller.user_id_str,
+        action="repository.connected",
+        target_type="repository",
+        target_id=created.id,
+        payload_after={
+            "full_name": created.full_name,
+            "default_branch": created.default_branch,
+            "is_private": created.is_private,
+        },
+    )
+    await db.commit()
+    return _to_repo_list_item(created, org, active_tasks=0)
+
+
+@router.delete("/{repo_id}")
+async def disconnect_repository(
+    repo_id: uuid.UUID,
+    auth_ctx: Annotated[
+        tuple[AuthUserContext, Organization], Depends(require_org_admin)
+    ],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Disconnect (soft delete) a repository from the active org (org:admin)."""
+    caller, org = auth_ctx
+    active_count = (
+        await db.execute(
+            select(func.count(TaskModel.id)).where(
+                TaskModel.org_id == org.id,
+                TaskModel.repo_id == repo_id,
+                TaskModel.status.in_(["queued", "in_progress", "awaiting_input"]),
+                TaskModel.deleted_at.is_(None),
+            )
+        )
+    ).scalar_one()
+    if active_count > 0:
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot disconnect a repository while it has active tasks.",
+        )
+
+    repo_repo = SqlAlchemyRepositoryRepository(db)
+    try:
+        await repo_repo.soft_delete(org.id, repo_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=exc.message) from exc
+
+    await SqlAlchemyAuditLogRepository(db).record_event(
+        org_id=org.id,
+        actor_type="user",
+        actor_id=caller.user_id_str,
+        action="repository.disconnected",
+        target_type="repository",
+        target_id=repo_id,
+    )
+    await db.commit()
+    return {"status": "disconnected"}
+
+
 @router.get("/{repo_id}/guardrails", response_model=RepositoryGuardrailsResponse)
 async def get_repository_guardrails(
     repo_id: uuid.UUID,
-    caller: Annotated[ClerkUserContext, Depends(get_current_clerk_user)],
+    caller: Annotated[AuthUserContext, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """Read org defaults, repo overrides, and merged effective guardrails."""
@@ -162,7 +317,7 @@ async def update_repository_guardrails(
     repo_id: uuid.UUID,
     payload: GuardrailPolicyOverride,
     auth_ctx: Annotated[
-        tuple[ClerkUserContext, Organization], Depends(require_org_admin)
+        tuple[AuthUserContext, Organization], Depends(require_org_admin)
     ],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
@@ -195,7 +350,7 @@ async def update_repository_guardrails(
     await audit_repo.record_event(
         org_id=org.id,
         actor_type="user",
-        actor_id=caller.user_id,
+        actor_id=caller.user_id_str,
         action="repository.guardrails_updated",
         target_type="repository",
         target_id=repo.id,
@@ -291,7 +446,7 @@ def _to_pref_response(pref) -> LearnedPreferenceResponse:
 @router.get("/{repo_id}/review-rules")
 async def list_repository_review_rules(
     repo_id: uuid.UUID,
-    caller: Annotated[ClerkUserContext, Depends(get_current_clerk_user)],
+    caller: Annotated[AuthUserContext, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """List merged org default rules (with overrides) plus repo-specific rules."""
@@ -323,7 +478,7 @@ async def create_repository_review_rule(
     repo_id: uuid.UUID,
     payload: ReviewRuleCreateRequest,
     auth_ctx: Annotated[
-        tuple[ClerkUserContext, Organization], Depends(require_org_admin)
+        tuple[AuthUserContext, Organization], Depends(require_org_admin)
     ],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
@@ -338,7 +493,7 @@ async def create_repository_review_rule(
         created = await use_case.create_repo_rule(
             org_id=org.id,
             repo_id=repo_id,
-            actor_id=caller.user_id,
+            actor_id=caller.user_id_str,
             title=payload.title,
             instruction=payload.instruction,
             severity=payload.severity,
@@ -364,7 +519,7 @@ async def update_repository_review_rule(
     rule_id: uuid.UUID,
     payload: ReviewRuleUpdateRequest,
     auth_ctx: Annotated[
-        tuple[ClerkUserContext, Organization], Depends(require_org_admin)
+        tuple[AuthUserContext, Organization], Depends(require_org_admin)
     ],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
@@ -380,7 +535,7 @@ async def update_repository_review_rule(
             org_id=org.id,
             repo_id=repo_id,
             rule_id=rule_id,
-            actor_id=caller.user_id,
+            actor_id=caller.user_id_str,
             title=payload.title,
             instruction=payload.instruction,
             severity=payload.severity,
@@ -402,7 +557,7 @@ async def delete_repository_review_rule(
     repo_id: uuid.UUID,
     rule_id: uuid.UUID,
     auth_ctx: Annotated[
-        tuple[ClerkUserContext, Organization], Depends(require_org_admin)
+        tuple[AuthUserContext, Organization], Depends(require_org_admin)
     ],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
@@ -414,7 +569,7 @@ async def delete_repository_review_rule(
         audit_log_repo=SqlAlchemyAuditLogRepository(db),
     )
     try:
-        await use_case.delete_repo_rule(org.id, repo_id, rule_id, caller.user_id)
+        await use_case.delete_repo_rule(org.id, repo_id, rule_id, caller.user_id_str)
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=exc.message) from exc
     except ValidationError as exc:
@@ -433,7 +588,7 @@ async def put_repository_rule_override(
     rule_id: uuid.UUID,
     payload: ReviewRuleOverridePutRequest,
     auth_ctx: Annotated[
-        tuple[ClerkUserContext, Organization], Depends(require_org_admin)
+        tuple[AuthUserContext, Organization], Depends(require_org_admin)
     ],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
@@ -449,7 +604,7 @@ async def put_repository_rule_override(
             org_id=org.id,
             repo_id=repo_id,
             rule_id=rule_id,
-            actor_id=caller.user_id,
+            actor_id=caller.user_id_str,
             is_enabled=payload.is_enabled,
             severity_override=payload.severity_override,
         )
@@ -469,7 +624,7 @@ async def put_repository_rule_override(
 @router.get("/{repo_id}/review-examples")
 async def list_repository_review_examples(
     repo_id: uuid.UUID,
-    caller: Annotated[ClerkUserContext, Depends(get_current_clerk_user)],
+    caller: Annotated[AuthUserContext, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
     """List curated example PRs attached to a repository."""
@@ -499,7 +654,7 @@ async def create_repository_review_example(
     repo_id: uuid.UUID,
     payload: ReviewExampleCreateRequest,
     auth_ctx: Annotated[
-        tuple[ClerkUserContext, Organization], Depends(require_org_admin)
+        tuple[AuthUserContext, Organization], Depends(require_org_admin)
     ],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
@@ -518,7 +673,7 @@ async def create_repository_review_example(
         created = await use_case.create_example(
             org_id=org.id,
             repo_id=repo_id,
-            actor_id=caller.user_id,
+            actor_id=caller.user_id_str,
             pr_number=payload.pr_number,
             pr_url=payload.pr_url,
             classification=payload.classification,
@@ -543,7 +698,7 @@ async def refresh_repository_review_example(
     repo_id: uuid.UUID,
     example_id: uuid.UUID,
     auth_ctx: Annotated[
-        tuple[ClerkUserContext, Organization], Depends(require_org_admin)
+        tuple[AuthUserContext, Organization], Depends(require_org_admin)
     ],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
@@ -563,7 +718,7 @@ async def refresh_repository_review_example(
             org_id=org.id,
             repo_id=repo_id,
             example_id=example_id,
-            actor_id=caller.user_id,
+            actor_id=caller.user_id_str,
         )
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=exc.message) from exc
@@ -579,7 +734,7 @@ async def delete_repository_review_example(
     repo_id: uuid.UUID,
     example_id: uuid.UUID,
     auth_ctx: Annotated[
-        tuple[ClerkUserContext, Organization], Depends(require_org_admin)
+        tuple[AuthUserContext, Organization], Depends(require_org_admin)
     ],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
@@ -599,7 +754,7 @@ async def delete_repository_review_example(
             org_id=org.id,
             repo_id=repo_id,
             example_id=example_id,
-            actor_id=caller.user_id,
+            actor_id=caller.user_id_str,
         )
     except NotFoundError as exc:
         raise HTTPException(status_code=404, detail=exc.message) from exc
@@ -611,7 +766,7 @@ async def delete_repository_review_example(
 @router.get("/{repo_id}/review-preferences")
 async def list_repository_review_preferences(
     repo_id: uuid.UUID,
-    caller: Annotated[ClerkUserContext, Depends(get_current_clerk_user)],
+    caller: Annotated[AuthUserContext, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
     status: Annotated[str | None, Query()] = None,
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
@@ -651,7 +806,7 @@ async def update_repository_review_preference(
     pref_id: uuid.UUID,
     payload: LearnedPreferenceUpdateRequest,
     auth_ctx: Annotated[
-        tuple[ClerkUserContext, Organization], Depends(require_org_admin)
+        tuple[AuthUserContext, Organization], Depends(require_org_admin)
     ],
     db: Annotated[AsyncSession, Depends(get_db)],
 ):
@@ -667,7 +822,7 @@ async def update_repository_review_preference(
             org_id=org.id,
             repo_id=repo_id,
             pref_id=pref_id,
-            actor_id=caller.user_id,
+            actor_id=caller.user_id_str,
             status=payload.status,
             instruction=payload.instruction,
         )

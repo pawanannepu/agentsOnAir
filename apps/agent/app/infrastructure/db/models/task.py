@@ -99,8 +99,9 @@ class TaskModel(Base, TimestampMixin, SoftDeleteMixin):
         String(50),
         nullable=True,
     )
-    created_by_clerk_user_id: Mapped[str | None] = mapped_column(
-        String(255),
+    created_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
     )
     interruption_prompt: Mapped[str | None] = mapped_column(

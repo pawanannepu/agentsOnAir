@@ -95,20 +95,24 @@ def _load_overrides() -> dict[str, ModelRate]:
 def get_model_rate(model: str) -> ModelRate:
     """Resolve model pricing rate, applying environment overrides then prefix match."""
     normalized = model.strip().lower()
+    candidates = [normalized]
+    if "/" in normalized:
+        candidates.append(normalized.split("/", 1)[1])
+
     overrides = _load_overrides()
-    if normalized in overrides:
-        return overrides[normalized]
+    for candidate in candidates:
+        if candidate in overrides:
+            return overrides[candidate]
+        for prefix, rate in overrides.items():
+            if candidate.startswith(prefix):
+                return rate
 
-    for prefix, rate in overrides.items():
-        if normalized.startswith(prefix):
-            return rate
-
-    if normalized in DEFAULT_MODEL_RATES:
-        return DEFAULT_MODEL_RATES[normalized]
-
-    for prefix, rate in DEFAULT_MODEL_RATES.items():
-        if normalized.startswith(prefix):
-            return rate
+    for candidate in candidates:
+        if candidate in DEFAULT_MODEL_RATES:
+            return DEFAULT_MODEL_RATES[candidate]
+        for prefix, rate in DEFAULT_MODEL_RATES.items():
+            if candidate.startswith(prefix):
+                return rate
 
     return CONSERVATIVE_FALLBACK_RATE
 

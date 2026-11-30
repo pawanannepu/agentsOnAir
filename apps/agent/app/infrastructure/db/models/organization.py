@@ -12,6 +12,12 @@ from app.infrastructure.db.base import Base, SoftDeleteMixin, TimestampMixin, uu
 if TYPE_CHECKING:
     from app.infrastructure.db.models.audit_log import AuditLogModel
     from app.infrastructure.db.models.credential import CredentialModel
+    from app.infrastructure.db.models.organization_invitation import (
+        OrganizationInvitationModel,
+    )
+    from app.infrastructure.db.models.organization_membership import (
+        OrganizationMembershipModel,
+    )
     from app.infrastructure.db.models.repository import RepositoryModel
     from app.infrastructure.db.models.sandbox_run import SandboxRunModel
     from app.infrastructure.db.models.task import TaskModel
@@ -21,7 +27,7 @@ if TYPE_CHECKING:
 
 
 class OrganizationModel(Base, TimestampMixin, SoftDeleteMixin):
-    """Organization entity representing a tenant organization linked to Clerk."""
+    """Organization entity representing a local tenant workspace."""
 
     __tablename__ = "organizations"
 
@@ -29,12 +35,6 @@ class OrganizationModel(Base, TimestampMixin, SoftDeleteMixin):
         UUID(as_uuid=True),
         primary_key=True,
         default=uuid7,
-    )
-    clerk_org_id: Mapped[str] = mapped_column(
-        String(255),
-        unique=True,
-        nullable=False,
-        index=True,
     )
     name: Mapped[str] = mapped_column(
         String(255),
@@ -100,6 +100,16 @@ class OrganizationModel(Base, TimestampMixin, SoftDeleteMixin):
     )
     transcripts: Mapped[list["TaskTranscriptModel"]] = relationship(
         "TaskTranscriptModel",
+        back_populates="organization",
+        cascade="all, delete-orphan",
+    )
+    memberships: Mapped[list["OrganizationMembershipModel"]] = relationship(
+        "OrganizationMembershipModel",
+        back_populates="organization",
+        cascade="all, delete-orphan",
+    )
+    invitations: Mapped[list["OrganizationInvitationModel"]] = relationship(
+        "OrganizationInvitationModel",
         back_populates="organization",
         cascade="all, delete-orphan",
     )

@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { clearClientAccessTokenCache } from "../src/lib/auth-client";
 import {
   agentFetchJson,
   getAgentApiBaseUrl,
@@ -7,13 +8,13 @@ import {
 } from "../src/lib/review-api";
 import { ORG_FORBIDDEN_EVENT } from "../src/lib/org-recovery";
 
-describe("review-api client helpers (covers: AC-7)", () => {
+describe("review-api client helpers (covers: AC-4)", () => {
   const originalEnv = process.env.NEXT_PUBLIC_AGENT_API_URL;
 
   beforeEach(() => {
     vi.restoreAllMocks();
+    clearClientAccessTokenCache();
     delete process.env.NEXT_PUBLIC_AGENT_API_URL;
-    delete (window as unknown as { Clerk?: unknown }).Clerk;
   });
 
   afterEach(() => {
@@ -31,17 +32,74 @@ describe("review-api client helpers (covers: AC-7)", () => {
     expect(getAgentApiBaseUrl()).toBe("https://agent.example.com");
   });
 
-  it("resolves auth token from explicit getter, Clerk window session, or null", async () => {
-    await expect(resolveClientAuthToken()).resolves.toBeNull();
+  it("resolves auth token from explicit getter or /api/auth/token", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn().mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            access_token: "bff-token-1",
+            expires_at: new Date(Date.now() + 300_000).toISOString(),
+          }),
+          { status: 200 }
+        )
+      )
+    );
 
-    (window as unknown as { Clerk?: unknown }).Clerk = {
-      session: { getToken: vi.fn().mockResolvedValue("clerk-window-tok") },
-    };
-    await expect(resolveClientAuthToken()).resolves.toBe("clerk-window-tok");
+    await expect(resolveClientAuthToken()).resolves.toBe("bff-token-1");
 
     const explicitGetter = vi.fn().mockResolvedValue("explicit-tok");
     await expect(resolveClientAuthToken(explicitGetter)).resolves.toBe(
       "explicit-tok"
+    );
+  });
+
+  it("retries once via /api/auth/token?force=1 on HTTP 401", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockImplementation((url: string, init?: RequestInit) => {
+        if (url === "/api/auth/token") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                access_token: "stale-jwt",
+                expires_at: new Date(Date.now() + 300_000).toISOString(),
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        if (url === "/api/auth/token?force=1") {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                access_token: "fresh-jwt",
+                expires_at: new Date(Date.now() + 300_000).toISOString(),
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        const authHeader = (init?.headers as Record<string, string>)
+          ?.Authorization;
+        if (authHeader === "Bearer stale-jwt") {
+          return Promise.resolve(
+            new Response(JSON.stringify({ detail: "Expired" }), { status: 401 })
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({ ok: true }), { status: 200 })
+        );
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const res = await agentFetchJson<{ ok: boolean }>(
+      "/api/v1/analytics/overview"
+    );
+    expect(res).toEqual({ ok: true, status: 200, data: { ok: true } });
+    expect(fetchMock).toHaveBeenCalledWith(
+      "/api/auth/token?force=1",
+      expect.objectContaining({ method: "GET" })
     );
   });
 
@@ -109,7 +167,9 @@ describe("review-api client helpers (covers: AC-7)", () => {
       )
     );
 
-    const res = await agentFetchJson("/api/v1/analytics/overview");
+    const res = await agentFetchJson("/api/v1/analytics/overview", {
+      token: "jwt-123",
+    });
 
     expect(res).toEqual({
       ok: false,
@@ -146,17 +206,17 @@ describe("review-api client helpers (covers: AC-7)", () => {
         .mockResolvedValueOnce(new Response("Gateway error", { status: 502 }))
     );
 
-    expect(await agentFetchJson("/a")).toEqual({
+    expect(await agentFetchJson("/a", { token: "t" })).toEqual({
       ok: false,
       status: 404,
       message: "Rule not found",
     });
-    expect(await agentFetchJson("/b")).toEqual({
+    expect(await agentFetchJson("/b", { token: "t" })).toEqual({
       ok: false,
       status: 422,
       message: "path_globs must be non-empty",
     });
-    expect(await agentFetchJson("/c")).toEqual({
+    expect(await agentFetchJson("/c", { token: "t" })).toEqual({
       ok: false,
       status: 502,
       message: "Request failed (502).",

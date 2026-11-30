@@ -27,10 +27,7 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { TerminalViewer } from "@/components/ui/terminal-viewer";
 import { useBreadcrumbs } from "@/components/layout/breadcrumb-context";
 import { toast } from "@/components/ui/sonner";
-import {
-  dispatchOrgForbiddenEvent,
-  extractOrgForbiddenDetail,
-} from "@/lib/org-recovery";
+import { agentFetchJson } from "@/lib/review-api";
 import {
   useTaskStream,
   type BudgetSummaryState,
@@ -41,12 +38,12 @@ import {
 const mockLogLines = [
   "\u001b[32m[sandbox:init]\u001b[0m Provisioning E2B Firecracker microVM (uuid: vm_01j982a)...",
   "\u001b[32m[sandbox:ready]\u001b[0m Hardware microVM allocated in 420ms with 4 vCPU, 8GB RAM.",
-  "\u001b[34m[git:clone]\u001b[0m Cloning repository agentsOnAir/core (ref: refs/heads/feat/clerk-auth)...",
+  "\u001b[34m[git:clone]\u001b[0m Cloning repository agentsOnAir/core (ref: refs/heads/feat/self-hosted-auth)...",
   "\u001b[34m[git:clone]\u001b[0m Cloned 1,482 objects in 1.1s.",
   "\u001b[35m[agent:planner]\u001b[0m Autonomous engineer initialized with model: gemini-1.5-pro.",
   "\u001b[35m[agent:planner]\u001b[0m Plan formulated:",
   "  1. Locate authentication dependency in apps/agent/app/dependencies.py",
-  "  2. Add Clerk JWKS URL fetch and public key validation logic",
+  "  2. Add EdDSA public key validation and session revocation checks",
   "  3. Inject HTTPBearer dependency on protected endpoints",
   "  4. Run pytest test suite inside sandbox to verify rejection of invalid JWTs",
   "\u001b[33m[tool:bash]\u001b[0m $ uv pip list | grep -i jwt",
@@ -59,9 +56,9 @@ const mockLogLines = [
   "collected 4 items",
   "",
   "tests/test_auth.py::test_missing_bearer_header PASSED                    [ 25%]",
-  "tests/test_auth.py::test_expired_clerk_jwt_rejected PASSED               [ 50%]",
+  "tests/test_auth.py::test_expired_jwt_rejected PASSED                     [ 50%]",
   "tests/test_auth.py::test_invalid_audience_rejected PASSED                [ 75%]",
-  "tests/test_auth.py::test_valid_clerk_jwt_accepted PASSED                 [100%]",
+  "tests/test_auth.py::test_valid_jwt_accepted PASSED                       [100%]",
   "",
   "\u001b[32m============================== 4 passed in 1.84s ===============================\u001b[0m",
   "\u001b[35m[agent:reviewer]\u001b[0m Initiating independent code review on git diff...",
@@ -143,45 +140,30 @@ export function TaskDetailClient({
     title: string;
     repo: string;
     branch: string;
-  }>({
-    title: "feat(auth): integrate Clerk JWKS JWT verification in FastAPI",
-    repo: "agentsOnAir/core",
-    branch: "feat/clerk-auth",
-  });
+  }>(
+    orgId
+      ? {
+          title: "Loading task...",
+          repo: "—",
+          branch: "—",
+        }
+      : {
+          title:
+            "feat(auth): integrate EdDSA self-hosted JWT verification in FastAPI",
+          repo: "agentsOnAir/core",
+          branch: "feat/self-hosted-auth",
+        }
+  );
 
   React.useEffect(() => {
     if (!orgId || !taskId) {
       return;
     }
     let active = true;
-    const baseUrl =
-      process.env.NEXT_PUBLIC_AGENT_API_URL || "http://localhost:8000";
 
     const loadTask = async () => {
       try {
-        const token = getToken
-          ? await getToken()
-          : authToken ||
-            (typeof window !== "undefined" && window.Clerk?.session?.getToken
-              ? await window.Clerk.session.getToken()
-              : null);
-        const res = await fetch(`${baseUrl}/api/v1/tasks/${taskId}`, {
-          credentials: "include",
-          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-        });
-        if (res.status === 403 && active) {
-          const detail = extractOrgForbiddenDetail(
-            await res.json().catch(() => null)
-          );
-          if (detail) {
-            dispatchOrgForbiddenEvent(detail);
-          }
-          return;
-        }
-        if (!res.ok || !active) {
-          return;
-        }
-        const data = (await res.json()) as {
+        const taskRes = await agentFetchJson<{
           title?: string;
           repo_full_name?: string;
           branch_name?: string;
@@ -205,14 +187,21 @@ export function TaskDetailClient({
             partial_diff?: string | null;
           } | null;
           runs?: Array<{ failure_reason?: string | null }>;
-        };
+        }>(`/api/v1/tasks/${taskId}`, {
+          token: authToken,
+          getToken,
+        });
+        if (!taskRes.ok || !active) {
+          return;
+        }
+        const data = taskRes.data;
         if (!active) {
           return;
         }
         if (data.title) {
           setTaskMeta({
             title: data.title,
-            repo: data.repo_full_name || "agentsOnAir/core",
+            repo: data.repo_full_name || "unknown/repo",
             branch: data.branch_name || "main",
           });
         }
@@ -260,17 +249,12 @@ export function TaskDetailClient({
           data.status &&
           ["completed", "failed", "cancelled"].includes(data.status)
         ) {
-          const transcriptRes = await fetch(
-            `${baseUrl}/api/v1/tasks/${taskId}/transcript`,
-            {
-              credentials: "include",
-              headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-            }
+          const transcriptRes = await agentFetchJson<{ terminal_log?: string }>(
+            `/api/v1/tasks/${taskId}/transcript`,
+            { token: authToken, getToken }
           );
           if (transcriptRes.ok && active) {
-            const transcriptData = (await transcriptRes.json()) as {
-              terminal_log?: string;
-            };
+            const transcriptData = transcriptRes.data;
             if (transcriptData.terminal_log) {
               const rawLines = transcriptData.terminal_log.split("\n");
               transcriptLines =
@@ -316,35 +300,15 @@ export function TaskDetailClient({
     }
 
     let active = true;
-    const baseUrl =
-      process.env.NEXT_PUBLIC_AGENT_API_URL || "http://localhost:8000";
 
     const pollTranscript = async () => {
       try {
-        const token = getToken
-          ? await getToken()
-          : authToken ||
-            (typeof window !== "undefined" && window.Clerk?.session?.getToken
-              ? await window.Clerk.session.getToken()
-              : null);
-        const res = await fetch(
-          `${baseUrl}/api/v1/tasks/${taskId}/transcript`,
-          {
-            credentials: "include",
-            headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-          }
+        const res = await agentFetchJson<{ terminal_log?: string }>(
+          `/api/v1/tasks/${taskId}/transcript`,
+          { token: authToken, getToken }
         );
-        if (res.status === 403 && active) {
-          const detail = extractOrgForbiddenDetail(
-            await res.json().catch(() => null)
-          );
-          if (detail) {
-            dispatchOrgForbiddenEvent(detail);
-          }
-          return;
-        }
         if (!res.ok || !active) return;
-        const data = (await res.json()) as { terminal_log?: string };
+        const data = res.data;
         if (data.terminal_log && active) {
           const rawLines = data.terminal_log.split("\n");
           const lines =

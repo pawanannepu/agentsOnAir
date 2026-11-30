@@ -1,58 +1,66 @@
 import * as React from "react";
-import Link from "next/link";
-import { auth } from "@clerk/nextjs/server";
-import { OrganizationList, TaskChooseOrganization } from "@clerk/nextjs";
 import { redirect } from "next/navigation";
+import { getServerAccessClaims } from "@/lib/auth-server";
+import { getAgentServerUrl } from "@/lib/bff";
 import {
-  assertClerkConfiguredForRequest,
-  shouldBypassClerkInNonProd,
-} from "@/lib/clerk-config";
-import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Button } from "@/components/ui/button";
+  OnboardingOrganizationClient,
+  type PendingInviteItem,
+} from "./onboarding-client";
 
 async function OrganizationOnboardingContent() {
-  assertClerkConfiguredForRequest();
+  const { claims, hasRefreshCookie, accessToken } =
+    await getServerAccessClaims();
 
-  if (shouldBypassClerkInNonProd()) {
-    return (
-      <Card className="w-full">
-        <CardHeader>
-          <CardTitle className="text-base">
-            Organization Onboarding (Placeholder Mode)
-          </CardTitle>
-        </CardHeader>
-        <CardContent className="space-y-4 text-xs text-muted-foreground">
-          <p>
-            Clerk keys are currently using placeholder values. Configure real
-            Clerk keys to select or create an organization.
-          </p>
-          <Button asChild size="sm" className="w-full">
-            <Link href="/tasks">Continue to Tasks</Link>
-          </Button>
-        </CardContent>
-      </Card>
-    );
-  }
-
-  const { userId, orgId, sessionStatus } = await auth();
-
-  if (!userId) {
+  if (!claims || !accessToken) {
+    if (hasRefreshCookie) {
+      redirect("/api/auth/refresh?redirect_url=%2Fonboarding%2Forganization");
+    }
     redirect("/sign-in");
   }
 
-  if (orgId && sessionStatus !== "pending") {
+  let liveOrgs: Array<{ id: string }> = [];
+  let pendingInvites: PendingInviteItem[] = [];
+
+  try {
+    const [orgsRes, invitesRes] = await Promise.all([
+      fetch(`${getAgentServerUrl()}/api/v1/organizations`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        cache: "no-store",
+      }),
+      fetch(`${getAgentServerUrl()}/api/v1/invitations/pending`, {
+        headers: { Authorization: `Bearer ${accessToken}` },
+        cache: "no-store",
+      }),
+    ]);
+
+    if (orgsRes.ok) {
+      const data = (await orgsRes.json()) as {
+        organizations?: Array<{ id: string }>;
+      };
+      liveOrgs = Array.isArray(data.organizations) ? data.organizations : [];
+    }
+    if (invitesRes.ok) {
+      const data = (await invitesRes.json()) as {
+        invitations?: PendingInviteItem[];
+      };
+      pendingInvites = Array.isArray(data.invitations) ? data.invitations : [];
+    }
+  } catch {
+    // Render onboarding form if backend check temporarily fails
+  }
+
+  if (claims.orgId && liveOrgs.some((org) => org.id === claims.orgId)) {
     redirect("/tasks");
   }
 
-  if (sessionStatus === "pending") {
-    return <TaskChooseOrganization redirectUrlComplete="/tasks" />;
+  if (!claims.orgId && liveOrgs.length > 0) {
+    redirect("/api/auth/refresh?redirect_url=%2Ftasks");
   }
 
   return (
-    <OrganizationList
-      hidePersonal
-      afterCreateOrganizationUrl="/tasks"
-      afterSelectOrganizationUrl="/tasks"
+    <OnboardingOrganizationClient
+      userEmail={claims.email || claims.username || "your account"}
+      pendingInvites={pendingInvites}
     />
   );
 }
@@ -62,10 +70,10 @@ export default function OrganizationOnboardingPage() {
     <div className="w-full space-y-6">
       <div className="text-center space-y-1.5">
         <h1 className="text-xl font-bold tracking-tight text-foreground">
-          Select or create an organization
+          Set up your organization
         </h1>
         <p className="text-xs text-muted-foreground">
-          Every repository, sandbox run, and audit log is isolated per Clerk
+          Every repository, sandbox run, and audit log is isolated per local
           organization.
         </p>
       </div>

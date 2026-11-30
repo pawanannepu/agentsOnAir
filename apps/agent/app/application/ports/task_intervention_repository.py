@@ -13,7 +13,7 @@ class TaskInterventionRepository(Protocol):
         self,
         org_id: uuid.UUID,
         task_id: uuid.UUID,
-        clerk_user_id: str,
+        user_id: uuid.UUID | None,
         intervention_type: str,
         payload: dict,
         task_run_id: uuid.UUID | None = None,

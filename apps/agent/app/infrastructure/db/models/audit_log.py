@@ -31,10 +31,10 @@ class AuditLogModel(Base):
         primary_key=True,
         default=uuid7,
     )
-    org_id: Mapped[uuid.UUID] = mapped_column(
+    org_id: Mapped[uuid.UUID | None] = mapped_column(
         UUID(as_uuid=True),
         ForeignKey("organizations.id", ondelete="RESTRICT"),
-        nullable=False,
+        nullable=True,
         index=True,
     )
     actor_type: Mapped[str] = mapped_column(
@@ -85,7 +85,7 @@ class AuditLogModel(Base):
         Index("ix_audit_logs_target", "target_type", "target_id"),
     )
 
-    organization: Mapped["OrganizationModel"] = relationship(
+    organization: Mapped["OrganizationModel | None"] = relationship(
         "OrganizationModel",
         back_populates="audit_logs",
     )

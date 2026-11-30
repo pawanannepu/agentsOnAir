@@ -18,9 +18,13 @@ from app.infrastructure.db.repositories.organization_repository import (
 from app.infrastructure.db.repositories.repository_repository import (
     SqlAlchemyRepositoryRepository,
 )
-from tests.clerk_test_helpers import generate_rsa_keypair, make_clerk_jwt
+from tests.auth_test_helpers import (
+    create_test_user_and_org,
+    generate_ed25519_keypair,
+    make_auth_jwt,
+)
 
-_PRIV_PEM, _PUB_PEM = generate_rsa_keypair()
+_PRIV_PEM, _PUB_PEM = generate_ed25519_keypair()
 
 
 def _sign_payload(
@@ -73,13 +77,12 @@ async def test_webhook_issues_opened_happy_path_and_duplicate(
     client: AsyncClient, db_session: AsyncSession
 ):
     """Verify issues.opened creates task, and repeat is ignored as duplicate (AC-1)."""
-    org_repo = SqlAlchemyOrganizationRepository(db_session)
     repo_repo = SqlAlchemyRepositoryRepository(db_session)
 
-    org = await org_repo.create_or_update(
-        clerk_org_id=f"org_{uuid.uuid4().hex[:12]}",
-        name="Webhook Test Org",
-        slug=f"wh-org-{uuid.uuid4().hex[:8]}",
+    user, org, _membership, session = await create_test_user_and_org(
+        db_session,
+        org_name="Webhook Test Org",
+        org_slug=f"wh-org-{uuid.uuid4().hex[:8]}",
     )
     github_repo_id = random.randint(10000000, 89999999)
     repo = await repo_repo.create(
@@ -145,16 +148,22 @@ async def test_webhook_issues_opened_happy_path_and_duplicate(
         assert data2["task_id"] == task_id
 
         # 3. Verify task details endpoint
-        token = make_clerk_jwt(_PRIV_PEM, clerk_org_id=org.clerk_org_id)
-        old_key = settings.CLERK_JWT_KEY
-        settings.CLERK_JWT_KEY = _PUB_PEM
+        token = make_auth_jwt(
+            _PRIV_PEM,
+            user_id=user.id,
+            session_id=session.id,
+            org_id=org.id,
+            org_role="org:admin",
+        )
+        old_key = settings.AUTH_JWT_PUBLIC_KEY
+        settings.AUTH_JWT_PUBLIC_KEY = _PUB_PEM
         try:
             task_res = await client.get(
                 f"/api/v1/tasks/{task_id}",
                 headers={"Authorization": f"Bearer {token}"},
             )
         finally:
-            settings.CLERK_JWT_KEY = old_key
+            settings.AUTH_JWT_PUBLIC_KEY = old_key
         assert task_res.status_code == 200
         task_detail = task_res.json()
         assert task_detail["id"] == task_id
@@ -172,6 +181,9 @@ async def test_webhook_issues_opened_happy_path_and_duplicate(
         await db_session.execute(
             text("DELETE FROM organizations WHERE id = :oid"), {"oid": org.id}
         )
+        await db_session.execute(
+            text("DELETE FROM users WHERE id = :uid"), {"uid": user.id}
+        )
         await db_session.commit()
 
 
@@ -183,8 +195,7 @@ async def test_webhook_issues_labeled_and_comment(
     org_repo = SqlAlchemyOrganizationRepository(db_session)
     repo_repo = SqlAlchemyRepositoryRepository(db_session)
 
-    org = await org_repo.create_or_update(
-        clerk_org_id=f"org_{uuid.uuid4().hex[:12]}",
+    org = await org_repo.create(
         name="Label Test Org",
         slug=f"lbl-org-{uuid.uuid4().hex[:8]}",
     )

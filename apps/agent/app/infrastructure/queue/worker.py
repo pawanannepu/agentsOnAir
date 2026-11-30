@@ -185,17 +185,19 @@ async def interruption_timeout_watchdog(
         return expired
 
 
-async def resume_task_job(
-    ctx: dict[str, Any],
-    org_id_str: str,
-    task_id_str: str,
-    task_run_id_str: str | None = None,
-    intervention_id_str: str | None = None,
-    response: str | dict[str, Any] | None = None,
-) -> dict[str, str]:
-    """ARQ background job resuming an interrupted LangGraph task execution."""
+async def _build_autonomous_loop_use_case(
+    db: AsyncSession,
+    org_id: uuid.UUID,
+):
+    """Build RunAutonomousLoopUseCase wired with production DB and runtime adapters."""
+    from app.application.services.model_provider_resolver import (
+        resolve_org_model_config,
+    )
     from app.application.use_cases.run_autonomous_loop import (
         RunAutonomousLoopUseCase,
+    )
+    from app.infrastructure.db.repositories.credential_repository import (
+        SqlAlchemyCredentialRepository,
     )
     from app.infrastructure.db.repositories.organization_repository import (
         SqlAlchemyOrganizationRepository,
@@ -227,37 +229,105 @@ async def resume_task_job(
     from app.infrastructure.github.github_service import GitHubService
     from app.infrastructure.llm.agents import ForgeCoderAgent, ReviewerCriticAgent
 
+    org_repo = SqlAlchemyOrganizationRepository(db)
+    org = await org_repo.get_by_id(org_id)
+    sandbox_provider = get_sandbox_provider(org.settings.get("sandbox_provider"))
+    model_cfg = await resolve_org_model_config(SqlAlchemyCredentialRepository(db), org)
+
+    return RunAutonomousLoopUseCase(
+        task_repo=SqlAlchemyTaskRepository(db),
+        task_run_repo=SqlAlchemyTaskRunRepository(db),
+        sandbox_run_repo=SqlAlchemySandboxRunRepository(db),
+        review_iteration_repo=SqlAlchemyReviewIterationRepository(db),
+        audit_log_repo=SqlAlchemyAuditLogRepository(db),
+        repository_repo=SqlAlchemyRepositoryRepository(db),
+        sandbox_provider=sandbox_provider,
+        github_gateway=GitHubService(
+            app_id=settings.GITHUB_APP_ID,
+            private_key=settings.GITHUB_APP_PRIVATE_KEY,
+        ),
+        forge_agent=ForgeCoderAgent(
+            api_key=model_cfg.api_key,
+            model=model_cfg.model,
+            provider=model_cfg.provider,
+        ),
+        reviewer_critic=ReviewerCriticAgent(
+            api_key=model_cfg.api_key,
+            model=model_cfg.model,
+            provider=model_cfg.provider,
+        ),
+        event_streamer=get_event_streamer(),
+        task_transcript_repo=SqlAlchemyTaskTranscriptRepository(db),
+        task_intervention_repo=SqlAlchemyTaskInterventionRepository(db),
+        sandbox_registry=get_sandbox_registry(),
+        organization_repo=org_repo,
+        task_approval_repo=SqlAlchemyTaskApprovalRepository(db),
+        usage_repo=SqlAlchemyUsageRepository(),
+    )
+
+
+async def execute_task_job(
+    ctx: dict[str, Any],
+    org_id_str: str,
+    task_id_str: str,
+) -> dict[str, str]:
+    """ARQ background job executing a queued autonomous task."""
+    org_id = uuid.UUID(org_id_str)
+    task_id = uuid.UUID(task_id_str)
+    streamer = get_event_streamer()
+
+    async with async_session_factory() as db:
+        try:
+            use_case = await _build_autonomous_loop_use_case(db, org_id)
+            completed = await use_case.execute(org_id=org_id, task_id=task_id)
+            await db.commit()
+            return {"task_id": str(completed.id), "status": completed.status}
+        except Exception as exc:
+            logger.exception("Task execution job failed for %s: %s", task_id, exc)
+            await db.rollback()
+            async with async_session_factory() as err_db:
+                now = datetime.now(UTC)
+                await err_db.execute(
+                    update(TaskModel)
+                    .where(
+                        TaskModel.id == task_id,
+                        TaskModel.org_id == org_id,
+                        TaskModel.deleted_at.is_(None),
+                    )
+                    .values(status="failed", updated_at=now)
+                )
+                await err_db.commit()
+            await streamer.append_event(
+                task_id,
+                "task.log",
+                {
+                    "stream": "stderr",
+                    "chunk": f"[worker:error] Execution failed: {exc}\n",
+                },
+            )
+            await streamer.append_event(
+                task_id,
+                "task.status",
+                {"status": "failed", "failure_reason": str(exc)},
+            )
+            return {"task_id": str(task_id), "status": "failed"}
+
+
+async def resume_task_job(
+    ctx: dict[str, Any],
+    org_id_str: str,
+    task_id_str: str,
+    task_run_id_str: str | None = None,
+    intervention_id_str: str | None = None,
+    response: str | dict[str, Any] | None = None,
+) -> dict[str, str]:
+    """ARQ background job resuming an interrupted LangGraph task execution."""
     org_id = uuid.UUID(org_id_str)
     task_id = uuid.UUID(task_id_str)
     intervention_id = uuid.UUID(intervention_id_str) if intervention_id_str else None
 
     async with async_session_factory() as db:
-        org_repo = SqlAlchemyOrganizationRepository(db)
-        org = await org_repo.get_by_id(org_id)
-        sandbox_provider = get_sandbox_provider(org.settings.get("sandbox_provider"))
-
-        use_case = RunAutonomousLoopUseCase(
-            task_repo=SqlAlchemyTaskRepository(db),
-            task_run_repo=SqlAlchemyTaskRunRepository(db),
-            sandbox_run_repo=SqlAlchemySandboxRunRepository(db),
-            review_iteration_repo=SqlAlchemyReviewIterationRepository(db),
-            audit_log_repo=SqlAlchemyAuditLogRepository(db),
-            repository_repo=SqlAlchemyRepositoryRepository(db),
-            sandbox_provider=sandbox_provider,
-            github_gateway=GitHubService(
-                app_id=settings.GITHUB_APP_ID,
-                private_key=settings.GITHUB_APP_PRIVATE_KEY,
-            ),
-            forge_agent=ForgeCoderAgent(api_key=settings.ANTHROPIC_API_KEY),
-            reviewer_critic=ReviewerCriticAgent(api_key=settings.ANTHROPIC_API_KEY),
-            event_streamer=get_event_streamer(),
-            task_transcript_repo=SqlAlchemyTaskTranscriptRepository(db),
-            task_intervention_repo=SqlAlchemyTaskInterventionRepository(db),
-            sandbox_registry=get_sandbox_registry(),
-            organization_repo=org_repo,
-            task_approval_repo=SqlAlchemyTaskApprovalRepository(db),
-            usage_repo=SqlAlchemyUsageRepository(),
-        )
+        use_case = await _build_autonomous_loop_use_case(db, org_id)
         resumed = await use_case.resume(
             org_id=org_id,
             task_id=task_id,
@@ -271,5 +341,5 @@ async def resume_task_job(
 class WorkerSettings:
     """ARQ worker configuration for agentsOnAir background execution."""
 
-    functions = [resume_task_job, interruption_timeout_watchdog]
+    functions = [execute_task_job, resume_task_job, interruption_timeout_watchdog]
     redis_settings = RedisSettings.from_dsn(settings.REDIS_URL)

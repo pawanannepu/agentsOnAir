@@ -56,16 +56,14 @@ async def test_full_lifecycle_happy_path(db_session: AsyncSession):
     audit_repo = SqlAlchemyAuditLogRepository(db_session)
 
     # 1. Create Organization
-    clerk_id = f"org_{uuid.uuid4().hex[:12]}"
     slug = f"acme-{uuid.uuid4().hex[:8]}"
-    org = await org_repo.create_or_update(
-        clerk_org_id=clerk_id,
+    org = await org_repo.create(
         name="Acme Corp",
         slug=slug,
         github_installation_id=12345,
     )
     assert org.id is not None
-    assert org.clerk_org_id == clerk_id
+    assert org.slug == slug
 
     # 2. Link Repository
     github_repo_id = int(uuid.uuid4().int % 10000000)
@@ -85,7 +83,7 @@ async def test_full_lifecycle_happy_path(db_session: AsyncSession):
         org_id=org.id,
         repo_id=repo.id,
         title="Refactor auth flow",
-        description="Migrate session auth to Clerk JWT",
+        description="Migrate session auth to EdDSA self-hosted JWT",
         trigger_type="manual_console",
     )
     assert task.status == "queued"
@@ -169,14 +167,12 @@ async def test_tenant_isolation(db_session: AsyncSession):
     task_repo = SqlAlchemyTaskRepository(db_session)
 
     # Org A
-    org_a = await org_repo.create_or_update(
-        clerk_org_id=f"org_a_{uuid.uuid4().hex[:8]}",
+    org_a = await org_repo.create(
         name="Org A",
         slug=f"org-a-{uuid.uuid4().hex[:8]}",
     )
     # Org B
-    org_b = await org_repo.create_or_update(
-        clerk_org_id=f"org_b_{uuid.uuid4().hex[:8]}",
+    org_b = await org_repo.create(
         name="Org B",
         slug=f"org-b-{uuid.uuid4().hex[:8]}",
     )
@@ -217,8 +213,7 @@ async def test_credentials_encryption_and_revocation(db_session: AsyncSession):
     org_repo = SqlAlchemyOrganizationRepository(db_session)
     cred_repo = SqlAlchemyCredentialRepository(db_session)
 
-    org = await org_repo.create_or_update(
-        clerk_org_id=f"org_{uuid.uuid4().hex[:8]}",
+    org = await org_repo.create(
         name="Security Corp",
         slug=f"sec-corp-{uuid.uuid4().hex[:8]}",
     )
@@ -259,8 +254,7 @@ async def test_optimistic_concurrency_conflict(db_session: AsyncSession):
     task_repo = SqlAlchemyTaskRepository(db_session)
     run_repo = SqlAlchemyTaskRunRepository(db_session)
 
-    org = await org_repo.create_or_update(
-        clerk_org_id=f"org_{uuid.uuid4().hex[:8]}",
+    org = await org_repo.create(
         name="Concurrency Corp",
         slug=f"concurrent-{uuid.uuid4().hex[:8]}",
     )
@@ -306,8 +300,7 @@ async def test_audit_logs_immutability_trigger(db_session: AsyncSession):
     org_repo = SqlAlchemyOrganizationRepository(db_session)
     audit_repo = SqlAlchemyAuditLogRepository(db_session)
 
-    org = await org_repo.create_or_update(
-        clerk_org_id=f"org_{uuid.uuid4().hex[:8]}",
+    org = await org_repo.create(
         name="Audit Compliance Org",
         slug=f"audit-org-{uuid.uuid4().hex[:8]}",
     )
@@ -317,7 +310,7 @@ async def test_audit_logs_immutability_trigger(db_session: AsyncSession):
     audit_entry = await audit_repo.record_event(
         org_id=org.id,
         actor_type="user",
-        actor_id="user_clerk_123",
+        actor_id="user_selfhosted_123",
         action="repository.linked",
         target_type="repository",
         target_id=uuid7(),
@@ -336,7 +329,7 @@ async def test_audit_logs_immutability_trigger(db_session: AsyncSession):
     audit_entry2 = await audit_repo.record_event(
         org_id=org.id,
         actor_type="user",
-        actor_id="user_clerk_123",
+        actor_id="user_selfhosted_123",
         action="repository.deleted",
         target_type="repository",
         target_id=uuid7(),
@@ -355,8 +348,7 @@ async def test_soft_delete_and_relink_repository(db_session: AsyncSession):
     org_repo = SqlAlchemyOrganizationRepository(db_session)
     repo_repo = SqlAlchemyRepositoryRepository(db_session)
 
-    org = await org_repo.create_or_update(
-        clerk_org_id=f"org_{uuid.uuid4().hex[:8]}",
+    org = await org_repo.create(
         name="Soft Delete Org",
         slug=f"soft-org-{uuid.uuid4().hex[:8]}",
     )
@@ -404,8 +396,7 @@ async def test_credential_rotation_and_repo_scoping(db_session: AsyncSession):
     repo_repo = SqlAlchemyRepositoryRepository(db_session)
     cred_repo = SqlAlchemyCredentialRepository(db_session)
 
-    org = await org_repo.create_or_update(
-        clerk_org_id=f"org_rot_{uuid.uuid4().hex[:8]}",
+    org = await org_repo.create(
         name="Rotation Org",
         slug=f"rot-org-{uuid.uuid4().hex[:8]}",
     )
@@ -466,8 +457,7 @@ async def test_task_soft_delete(db_session: AsyncSession):
     repo_repo = SqlAlchemyRepositoryRepository(db_session)
     task_repo = SqlAlchemyTaskRepository(db_session)
 
-    org = await org_repo.create_or_update(
-        clerk_org_id=f"org_task_del_{uuid.uuid4().hex[:8]}",
+    org = await org_repo.create(
         name="Task Delete Org",
         slug=f"task-del-{uuid.uuid4().hex[:8]}",
     )

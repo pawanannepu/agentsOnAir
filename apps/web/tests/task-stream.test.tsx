@@ -105,7 +105,7 @@ describe("Live Task Streaming and Interactive Collaboration UI", () => {
       /Send guidance to steer running agent/i
     );
     fireEvent.change(guidanceInput, {
-      target: { value: "Prioritize Clerk JWKS validation" },
+      target: { value: "Prioritize EdDSA JWT validation" },
     });
 
     const steerButton = screen.getByRole("button", { name: /Steer Agent/i });
@@ -117,7 +117,7 @@ describe("Live Task Streaming and Interactive Collaboration UI", () => {
         expect.objectContaining({
           method: "POST",
           body: JSON.stringify({
-            message: "Prioritize Clerk JWKS validation",
+            message: "Prioritize EdDSA JWT validation",
             action_type: "guidance",
           }),
         })
@@ -136,8 +136,10 @@ describe("Live Task Streaming and Interactive Collaboration UI", () => {
       </BreadcrumbProvider>
     );
 
-    // Simulate incoming task.interrupted SSE event
-    expect(eventSourceCallbacks.onmessage).toBeDefined();
+    // Wait for async token fetch and simulate incoming task.interrupted SSE event
+    await waitFor(() => {
+      expect(eventSourceCallbacks.onmessage).toBeDefined();
+    });
     await React.act(async () => {
       eventSourceCallbacks.onmessage?.({
         id: "100-1",
@@ -193,8 +195,8 @@ describe("Live Task Streaming and Interactive Collaboration UI", () => {
     );
   });
 
-  it("sends Clerk Bearer token on SSE stream and intervention requests", async () => {
-    const getToken = vi.fn().mockResolvedValue("clerk_jwt_test_token");
+  it("sends Bearer token on SSE stream and intervention requests", async () => {
+    const getToken = vi.fn().mockResolvedValue("self_hosted_jwt_test_token");
     render(
       <BreadcrumbProvider>
         <TaskDetailClient taskId={sampleTaskId} getToken={getToken} />
@@ -203,7 +205,7 @@ describe("Live Task Streaming and Interactive Collaboration UI", () => {
 
     await waitFor(() => {
       expect(lastEventSourceHeaders?.Authorization).toBe(
-        "Bearer clerk_jwt_test_token"
+        "Bearer self_hosted_jwt_test_token"
       );
     });
 
@@ -220,18 +222,18 @@ describe("Live Task Streaming and Interactive Collaboration UI", () => {
         expect.stringContaining(`/api/v1/tasks/${sampleTaskId}/intervene`),
         expect.objectContaining({
           headers: expect.objectContaining({
-            Authorization: "Bearer clerk_jwt_test_token",
+            Authorization: "Bearer self_hosted_jwt_test_token",
           }),
         })
       );
     });
   });
 
-  it("refreshes Clerk Bearer token on SSE reconnect and preserves Last-Event-ID", async () => {
+  it("refreshes Bearer token on SSE reconnect and preserves Last-Event-ID", async () => {
     const getToken = vi
       .fn()
-      .mockResolvedValueOnce("clerk_jwt_initial")
-      .mockResolvedValueOnce("clerk_jwt_refreshed");
+      .mockResolvedValueOnce("self_hosted_jwt_initial")
+      .mockResolvedValueOnce("self_hosted_jwt_refreshed");
 
     render(
       <BreadcrumbProvider>
@@ -242,7 +244,7 @@ describe("Live Task Streaming and Interactive Collaboration UI", () => {
     await waitFor(() => {
       expect(lastEventSourceFetch).toBeDefined();
       expect(lastEventSourceHeaders?.Authorization).toBe(
-        "Bearer clerk_jwt_initial"
+        "Bearer self_hosted_jwt_initial"
       );
     });
 
@@ -276,7 +278,7 @@ describe("Live Task Streaming and Interactive Collaboration UI", () => {
     const reconnectCall = calls[calls.length - 1];
     const reconnectHeaders = reconnectCall[1].headers as Headers;
     expect(reconnectHeaders.get("Authorization")).toBe(
-      "Bearer clerk_jwt_refreshed"
+      "Bearer self_hosted_jwt_refreshed"
     );
     expect(reconnectHeaders.get("Last-Event-ID")).toBe("1795646073959-0");
 
@@ -304,6 +306,10 @@ describe("Live Task Streaming and Interactive Collaboration UI", () => {
         <TaskDetailClient taskId={sampleTaskId} />
       </BreadcrumbProvider>
     );
+
+    await waitFor(() => {
+      expect(eventSourceCallbacks.onmessage).toBeDefined();
+    });
 
     await React.act(async () => {
       eventSourceCallbacks.onmessage?.({

@@ -44,12 +44,13 @@ import {
   RepoLearnedPreferencesTab,
   RepoRulesAndOverridesTab,
 } from "@/components/repositories/repo-review-tabs";
+import {
+  ConnectRepositoryDialog,
+  type ConnectedRepositoryDto,
+} from "@/components/repositories/connect-repository-dialog";
 import { useBreadcrumbs } from "@/components/layout/breadcrumb-context";
 import { toast } from "@/components/ui/sonner";
-import {
-  dispatchOrgForbiddenEvent,
-  extractOrgForbiddenDetail,
-} from "@/lib/org-recovery";
+import { agentFetchJson } from "@/lib/review-api";
 
 export interface GuardrailPolicyDto {
   protected_branches: string[];
@@ -144,48 +145,19 @@ export function RepositoriesView({
   const [overrideLargeDiff, setOverrideLargeDiff] = React.useState("");
   const [isDrawerLoading, setIsDrawerLoading] = React.useState(false);
   const [isSavingOverride, setIsSavingOverride] = React.useState(false);
-
-  const resolveToken = React.useCallback(async (): Promise<string | null> => {
-    if (getToken) {
-      return await getToken();
-    }
-    if (typeof window !== "undefined" && window.Clerk?.session?.getToken) {
-      return await window.Clerk.session.getToken();
-    }
-    return null;
-  }, [getToken]);
+  const [connectOpen, setConnectOpen] = React.useState(false);
 
   React.useEffect(() => {
     if (!canLoadFromApi) {
       return;
     }
     let active = true;
-    const baseUrl =
-      process.env.NEXT_PUBLIC_AGENT_API_URL || "http://localhost:8000";
 
     const loadRepositories = async () => {
       setIsLoading(true);
       setLoadError(null);
       try {
-        const token = await resolveToken();
-        const res = await fetch(`${baseUrl}/api/v1/repositories`, {
-          credentials: "include",
-          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-        });
-        if (res.status === 403 && active) {
-          const detail = extractOrgForbiddenDetail(
-            await res.json().catch(() => null)
-          );
-          if (detail) dispatchOrgForbiddenEvent(detail);
-          setLoadError("Organization access denied.");
-          return;
-        }
-        if (!res.ok) {
-          if (active)
-            setLoadError(`Failed to load repositories (${res.status}).`);
-          return;
-        }
-        const data = (await res.json()) as {
+        const res = await agentFetchJson<{
           items?: Array<{
             id: string;
             name: string;
@@ -194,18 +166,31 @@ export function RepositoriesView({
             is_private: boolean;
             effective_policy?: GuardrailPolicyDto;
           }>;
-        };
+        }>("/api/v1/repositories", { getToken });
+
+        if (!res.ok) {
+          if (active) {
+            setLoadError(
+              res.status === 403
+                ? "Organization access denied."
+                : res.message || `Failed to load repositories (${res.status}).`
+            );
+          }
+          return;
+        }
         if (active) {
-          const mapped: RepositoryItem[] = (data.items ?? []).map((item) => ({
-            id: item.id,
-            name: item.name,
-            fullName: item.full_name,
-            defaultBranch: item.default_branch,
-            isPrivate: item.is_private,
-            activeTasks: 0,
-            lastSynced: "Synced",
-            effectivePolicy: item.effective_policy,
-          }));
+          const mapped: RepositoryItem[] = (res.data.items ?? []).map(
+            (item) => ({
+              id: item.id,
+              name: item.name,
+              fullName: item.full_name,
+              defaultBranch: item.default_branch,
+              isPrivate: item.is_private,
+              activeTasks: 0,
+              lastSynced: "Synced",
+              effectivePolicy: item.effective_policy,
+            })
+          );
           setRepositories(mapped);
         }
       } catch {
@@ -221,7 +206,7 @@ export function RepositoriesView({
     return () => {
       active = false;
     };
-  }, [canLoadFromApi, resolveToken]);
+  }, [canLoadFromApi, getToken]);
 
   const openGuardrailsDrawer = async (repo: RepositoryItem) => {
     setSelectedRepo(repo);
@@ -238,23 +223,14 @@ export function RepositoriesView({
     }
 
     setIsDrawerLoading(true);
-    const baseUrl =
-      process.env.NEXT_PUBLIC_AGENT_API_URL || "http://localhost:8000";
     try {
-      const token = await resolveToken();
-      const res = await fetch(
-        `${baseUrl}/api/v1/repositories/${repo.id}/guardrails`,
-        {
-          credentials: "include",
-          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-        }
-      );
+      const res = await agentFetchJson<{
+        org_defaults: GuardrailPolicyDto;
+        repo_overrides: Record<string, unknown>;
+        effective_policy: GuardrailPolicyDto;
+      }>(`/api/v1/repositories/${repo.id}/guardrails`, { getToken });
       if (res.ok) {
-        const data = (await res.json()) as {
-          org_defaults: GuardrailPolicyDto;
-          repo_overrides: Record<string, unknown>;
-          effective_policy: GuardrailPolicyDto;
-        };
+        const data = res.data;
         setOrgDefaults(data.org_defaults);
         setRepoOverrides(data.repo_overrides || {});
         setEffectivePolicy(data.effective_policy);
@@ -294,9 +270,6 @@ export function RepositoriesView({
     }
 
     setIsSavingOverride(true);
-    const baseUrl =
-      process.env.NEXT_PUBLIC_AGENT_API_URL || "http://localhost:8000";
-
     const payload: Record<string, unknown> = {
       protected_branches: overrideBranches.trim()
         ? overrideBranches
@@ -317,42 +290,23 @@ export function RepositoriesView({
     };
 
     try {
-      const token = await resolveToken();
-      const res = await fetch(
-        `${baseUrl}/api/v1/repositories/${selectedRepo.id}/guardrails`,
-        {
-          method: "PATCH",
-          credentials: "include",
-          headers: {
-            "Content-Type": "application/json",
-            ...(token ? { Authorization: `Bearer ${token}` } : {}),
-          },
-          body: JSON.stringify(payload),
-        }
-      );
+      const res = await agentFetchJson<{
+        repo_overrides: Record<string, unknown>;
+        effective_policy: GuardrailPolicyDto;
+      }>(`/api/v1/repositories/${selectedRepo.id}/guardrails`, {
+        method: "PATCH",
+        body: payload,
+        getToken,
+      });
 
-      if (res.status === 403) {
-        const errPayload = (await res.json().catch(() => null)) as {
-          detail?: { code?: string; message?: string };
-        } | null;
-        const detail = extractOrgForbiddenDetail(errPayload);
-        if (detail) dispatchOrgForbiddenEvent(detail);
+      if (!res.ok) {
         toast.error(
-          errPayload?.detail?.message ||
-            "Only org:admin members can update repository overrides."
+          res.message || "Failed to save repository guardrail overrides."
         );
         return;
       }
 
-      if (!res.ok) {
-        toast.error("Failed to save repository guardrail overrides.");
-        return;
-      }
-
-      const data = (await res.json()) as {
-        repo_overrides: Record<string, unknown>;
-        effective_policy: GuardrailPolicyDto;
-      };
+      const data = res.data;
       setRepoOverrides(data.repo_overrides);
       setEffectivePolicy(data.effective_policy);
       setRepositories((prev) =>
@@ -384,8 +338,13 @@ export function RepositoriesView({
             task runs, guardrail overrides, and code reviews.
           </p>
         </div>
-        <Button size="sm" className="gap-1.5 shrink-0">
-          <PlusCircle className="h-4 w-4" />
+        <Button
+          type="button"
+          size="sm"
+          onClick={() => setConnectOpen(true)}
+          className="group gap-1.5 shrink-0"
+        >
+          <PlusCircle className="h-4 w-4 transition-transform duration-200 group-hover:rotate-90 motion-reduce:transition-none" />
           <span>Connect Repository</span>
         </Button>
       </div>
@@ -782,6 +741,29 @@ export function RepositoriesView({
           )}
         </DialogContent>
       </Dialog>
+
+      <ConnectRepositoryDialog
+        open={connectOpen}
+        onOpenChange={setConnectOpen}
+        canLoadFromApi={canLoadFromApi}
+        isAdmin={isAdmin}
+        getToken={getToken}
+        onConnected={(created: ConnectedRepositoryDto) => {
+          setRepositories((prev) => [
+            {
+              id: created.id,
+              name: created.name,
+              fullName: created.full_name,
+              defaultBranch: created.default_branch,
+              isPrivate: created.is_private,
+              activeTasks: created.active_tasks ?? 0,
+              lastSynced: "Just now",
+              effectivePolicy: created.effective_policy,
+            },
+            ...prev.filter((r) => r.id !== created.id),
+          ]);
+        }}
+      />
     </div>
   );
 }

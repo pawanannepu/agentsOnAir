@@ -15,7 +15,8 @@ _These are recommendations to keep your build orderly, not requirements. Skip an
 | 2 | Coding standards & tooling | Foundation | in-progress |
 | 3 | Data model | Foundation | in-progress |
 | 4 | Design system & console UI foundation | Foundation | done |
-| 10 | Clerk sign in & organization switcher | Foundation | in-progress |
+| 10 | Clerk sign in & organization switcher | Foundation | dropped |
+| 11 | Self hosted authentication & organization switcher | Foundation | in-progress |
 | 5 | Core autonomous engineer and reviewer loop | Slice 1 | in-progress |
 | 6 | Full repository context code reviewer | Slice 2 | in-progress |
 | 7 | Live task streaming & interactive collaboration | Slice 3 | in-progress |
@@ -73,7 +74,7 @@ spec [0003](../specs/0003-design-system-and-console-ui/index.md) · code in `app
 - [x] Review it (fresh model): /check review design system & console UI foundation
 - [x] Document it: /document design system & console UI foundation
 
-### 10. Clerk sign in & organization switcher
+### 10. Clerk sign in & organization switcher · dropped
 Protect console routes with Clerk authentication, render dark themed sign in and organization switching UI, and synchronize Clerk organizations into PostgreSQL.
 **Done when:** unauthenticated visitors redirect to sign in, signed in users select or create an organization, `org:admin` guards settings, and Clerk organization events plus lazy Backend API sync keep PostgreSQL `organizations` accurate.
 spec [0007](../specs/0007-clerk-sign-in-and-organization-switcher/index.md) · code in `apps/agent/`, `apps/web/`
@@ -87,6 +88,22 @@ spec [0007](../specs/0007-clerk-sign-in-and-organization-switcher/index.md) · c
 - [ ] Test it: `/test clerk sign in & organization switcher`
 - [ ] Review it (fresh model): `/check review clerk sign in & organization switcher`
 - [ ] Document it: `/document clerk sign in & organization switcher`
+
+### 11. Self hosted authentication & organization switcher
+Remove Clerk and protect console and API routes with self hosted authentication (GitHub OAuth, Google OAuth, and username, email, and password accounts), backed by local database organizations and admin role checks.
+**Done when:** Clerk dependencies and sync paths are removed, users can sign up and sign in with GitHub, Google, or username, email, and password, and authenticated users can create, switch, and administer local organizations.
+spec [0010](../specs/0010-self-hosted-authentication-and-organization-switcher/index.md) · code in `apps/agent/`, `apps/web/`
+- [x] Design it (spec): `/architect self hosted authentication & organization switcher`
+- [x] Build it: `/develop self hosted authentication & organization switcher`
+  - [x] Alembic auth schema migration, Argon2id and EdDSA JWT core, and Redis rate limiter and revocation store (AC-2, AC-4, AC-7)
+  - [x] FastAPI vertical auth loop, live organization membership guards, and audit logging (AC-2, AC-4, AC-5, AC-6)
+  - [x] Next.js BFF cookie routes, edge proxy verification, and sign in, onboarding, and sidebar switcher UI (AC-1, AC-2, AC-4, AC-5)
+  - [x] GitHub and Google PKCE OAuth, SMTP mailer, verification and reset flows, and profile modal (AC-2, AC-3, AC-5)
+  - [x] Organization General, Members, and Invitations tabs, invite acceptance, and full Clerk removal (AC-1, AC-5, AC-6, AC-7)
+- [ ] Verify it: `/check verify self hosted authentication & organization switcher`
+- [ ] Test it: `/test self hosted authentication & organization switcher`
+- [ ] Review it (fresh model): `/check review self hosted authentication & organization switcher`
+- [ ] Document it: `/document self hosted authentication & organization switcher`
 
 ## Slice 1: Core autonomous engineer and reviewer loop
 

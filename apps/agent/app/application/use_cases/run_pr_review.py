@@ -5,6 +5,7 @@ import uuid
 from typing import Any
 
 from app.application.ports.audit_log_repository import AuditLogRepository
+from app.application.ports.credential_repository import CredentialRepository
 from app.application.ports.github_gateway import GitHubGateway
 from app.application.ports.organization_repository import OrganizationRepository
 from app.application.ports.pr_review_repository import PRReviewRepository
@@ -14,10 +15,15 @@ from app.application.ports.review_feedback_repository import ReviewFeedbackRepos
 from app.application.ports.review_rules_repository import ReviewRulesRepository
 from app.application.ports.usage_repository import UsageRepository
 from app.application.services.context_budget_allocator import ContextBudgetAllocator
+from app.application.services.model_provider_resolver import resolve_org_model_config
 from app.application.services.symbol_indexer import SymbolIndexer
 from app.application.services.usage_tracker import UsageTracker
+from app.domain.entities.organization import Organization
 from app.domain.entities.pull_request_review import PullRequestReview
 from app.domain.services.policy_evaluator import PolicyEvaluator
+from app.infrastructure.db.repositories.credential_repository import (
+    SqlAlchemyCredentialRepository,
+)
 from app.infrastructure.db.repositories.review_examples_repository import (
     SqlAlchemyReviewExamplesRepository,
 )
@@ -47,11 +53,13 @@ class RunPRReviewUseCase:
         review_rules_repo: ReviewRulesRepository | None = None,
         review_examples_repo: ReviewExamplesRepository | None = None,
         review_feedback_repo: ReviewFeedbackRepository | None = None,
+        credential_repo: CredentialRepository | None = None,
     ) -> None:
         self._pr_review_repo = pr_review_repo
         self._repository_repo = repository_repo
         self._github_gateway = github_gateway
         self._audit_log_repo = audit_log_repo
+        self._has_explicit_reviewer_node = reviewer_node is not None
         self._reviewer_node = reviewer_node or CodeReviewAnalyzerNode()
         self._review_publisher = review_publisher or GitHubReviewPublisher(
             github_gateway
@@ -62,6 +70,9 @@ class RunPRReviewUseCase:
             UsageTracker(usage_repo) if usage_repo is not None else None
         )
         session = getattr(pr_review_repo, "_session", None)
+        self._credential_repo: CredentialRepository | None = credential_repo or (
+            SqlAlchemyCredentialRepository(session) if session is not None else None
+        )
         self._review_rules_repo: ReviewRulesRepository | None = review_rules_repo or (
             SqlAlchemyReviewRulesRepository(session) if session is not None else None
         )
@@ -94,13 +105,26 @@ class RunPRReviewUseCase:
         review = await self._pr_review_repo.get_by_id(org_id, review_id)
         repo = await self._repository_repo.get_by_id(org_id, review.repo_id)
 
+        org: Organization | None = None
         org_settings: dict[str, Any] | None = None
         if self._organization_repo is not None:
             try:
                 org = await self._organization_repo.get_by_id(org_id)
                 org_settings = org.settings
             except Exception:
+                org = None
                 org_settings = None
+        if (
+            not self._has_explicit_reviewer_node
+            and org is not None
+            and self._credential_repo is not None
+        ):
+            model_cfg = await resolve_org_model_config(self._credential_repo, org)
+            self._reviewer_node = CodeReviewAnalyzerNode(
+                api_key=model_cfg.api_key,
+                model=model_cfg.model,
+                provider=model_cfg.provider,
+            )
         policy = self._policy_evaluator.merge_policy(org_settings, repo.config)
 
         try:

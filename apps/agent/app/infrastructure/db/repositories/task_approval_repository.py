@@ -26,7 +26,7 @@ def _to_entity(model: TaskApprovalModel) -> TaskApproval:
         action_summary=model.action_summary,
         action_payload=model.action_payload or {},
         consumed_at=model.consumed_at,
-        decided_by_clerk_user_id=model.decided_by_clerk_user_id,
+        decided_by_user_id=model.decided_by_user_id,
         decision_note=model.decision_note,
         expires_at=model.expires_at,
         decided_at=model.decided_at,
@@ -152,7 +152,7 @@ class SqlAlchemyTaskApprovalRepository(TaskApprovalRepository):
         task_id: uuid.UUID,
         approval_id: uuid.UUID,
         decision: str,
-        decided_by_clerk_user_id: str,
+        decided_by_user_id: uuid.UUID | None,
         decision_note: str | None = None,
     ) -> TaskApproval | None:
         now = datetime.now(UTC)
@@ -166,7 +166,7 @@ class SqlAlchemyTaskApprovalRepository(TaskApprovalRepository):
             )
             .values(
                 status=decision,
-                decided_by_clerk_user_id=decided_by_clerk_user_id,
+                decided_by_user_id=decided_by_user_id,
                 decision_note=decision_note,
                 decided_at=now,
             )

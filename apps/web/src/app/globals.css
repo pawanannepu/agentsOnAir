@@ -58,4 +58,48 @@
     color: var(--color-foreground);
     font-family: var(--font-sans), system-ui, sans-serif;
   }
+  button:not(:disabled),
+  [role="button"]:not([aria-disabled="true"]),
+  [role="tab"]:not([aria-disabled="true"]),
+  summary,
+  a[href],
+  select:not(:disabled) {
+    cursor: pointer;
+  }
+  button:disabled,
+  [aria-disabled="true"] {
+    cursor: not-allowed;
+  }
+}
+
+@keyframes aoa-overlay-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes aoa-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.aoa-overlay-animate[data-state="open"] {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: aoa-overlay-in 150ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
+}
+
+.aoa-dialog-animate[data-state="open"] {
+  @media (prefers-reduced-motion: no-preference) {
+    animation: aoa-dialog-in 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  }
 }

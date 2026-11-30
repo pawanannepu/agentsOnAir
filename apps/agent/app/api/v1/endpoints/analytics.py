@@ -6,9 +6,9 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.api.dependencies.auth import get_current_clerk_user, resolve_caller_org
+from app.api.dependencies.auth import get_current_user, resolve_caller_org
 from app.application.services.analytics_service import AnalyticsService
-from app.core.clerk_auth import ClerkUserContext
+from app.core.auth import AuthUserContext
 from app.domain.exceptions import NotFoundError
 from app.infrastructure.db.session import get_db
 
@@ -17,7 +17,7 @@ router = APIRouter()
 
 @router.get("/overview")
 async def get_analytics_overview(
-    caller: Annotated[ClerkUserContext, Depends(get_current_clerk_user)],
+    caller: Annotated[AuthUserContext, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
     days: Annotated[int, Query()] = 30,
     repo_id: Annotated[uuid.UUID | None, Query()] = None,

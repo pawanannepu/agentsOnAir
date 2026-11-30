@@ -85,8 +85,9 @@ class TaskApprovalModel(Base):
         DateTime(timezone=True),
         nullable=True,
     )
-    decided_by_clerk_user_id: Mapped[str | None] = mapped_column(
-        String(255),
+    decided_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("users.id", ondelete="SET NULL"),
         nullable=True,
     )
     decision_note: Mapped[str | None] = mapped_column(

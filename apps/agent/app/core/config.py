@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     PROJECT_NAME: str = "agentsOnAir Agent Engine"
     API_V1_STR: str = "/api/v1"
     DEBUG: bool = False
+    ENVIRONMENT: str = "development"
     ALLOWED_ORIGINS: list[str] = [
         "http://localhost:3000",
         "http://127.0.0.1:3000",
@@ -76,12 +77,28 @@ class Settings(BaseSettings):
     # Model providers
     ANTHROPIC_API_KEY: str | None = None
     OPENAI_API_KEY: str | None = None
+    OPENROUTER_API_KEY: str | None = None
 
-    # Clerk authentication
-    CLERK_SECRET_KEY: str | None = None
-    CLERK_ISSUER_URL: str | None = None
-    CLERK_JWT_KEY: str | None = None
-    CLERK_WEBHOOK_SIGNING_SECRET: str | None = None
+    # Self-hosted authentication
+    AUTH_SECRET: str = "dev-insecure-auth-secret-change-in-production"
+    AUTH_JWT_PRIVATE_KEY: str | None = None
+    AUTH_JWT_PUBLIC_KEY: str | None = None
+    AUTH_ALLOW_SIGNUP: bool = True
+    APP_BASE_URL: str = "http://localhost:3000"
+
+    # Optional OAuth providers
+    GITHUB_OAUTH_CLIENT_ID: str | None = None
+    GITHUB_OAUTH_CLIENT_SECRET: str | None = None
+    GOOGLE_OAUTH_CLIENT_ID: str | None = None
+    GOOGLE_OAUTH_CLIENT_SECRET: str | None = None
+
+    # Optional SMTP mailer
+    SMTP_HOST: str | None = None
+    SMTP_PORT: int = 587
+    SMTP_USER: str | None = None
+    SMTP_PASSWORD: str | None = None
+    SMTP_FROM: str = "noreply@agentsonair.local"
+    SMTP_TLS: bool = True
 
     # Interruption watchdog timeout (15 minutes)
     INTERRUPTION_TIMEOUT_SECONDS: int = 900

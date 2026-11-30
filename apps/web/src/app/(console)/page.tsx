@@ -1,10 +1,10 @@
 import * as React from "react";
-import { requireConsoleOrg } from "@/lib/clerk-server";
+import { requireConsoleOrg } from "@/lib/auth-server";
 import { HomeView } from "./home-view";
 
 async function HomeContent() {
   await requireConsoleOrg();
-  return <HomeView />;
+  return <HomeView canLoadFromApi />;
 }
 
 export default function HomePage() {

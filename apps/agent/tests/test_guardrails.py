@@ -79,25 +79,33 @@ from app.infrastructure.sandbox.mock_sandbox import (
     MockSandboxSession,
 )
 from app.infrastructure.sandbox.registry import SandboxRegistry
-from tests.clerk_test_helpers import generate_rsa_keypair, make_clerk_jwt
+from tests.auth_test_helpers import (
+    add_test_member,
+    create_test_user_and_org,
+    generate_ed25519_keypair,
+    make_auth_jwt,
+)
 
-_PRIV_PEM, _PUB_PEM = generate_rsa_keypair()
+_PRIV_PEM, _PUB_PEM = generate_ed25519_keypair()
 
 
 @pytest.fixture(autouse=True)
-def _configure_clerk_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(settings, "CLERK_JWT_KEY", _PUB_PEM)
+def _configure_auth_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "AUTH_JWT_PUBLIC_KEY", _PUB_PEM)
 
 
 def _auth_headers(
-    clerk_org_id: str,
+    org_id: uuid.UUID,
+    *,
+    user_id: uuid.UUID,
+    session_id: uuid.UUID,
     org_role: str = "org:member",
-    user_id: str = "user_test_1",
 ) -> dict[str, str]:
-    token = make_clerk_jwt(
+    token = make_auth_jwt(
         _PRIV_PEM,
         user_id=user_id,
-        clerk_org_id=clerk_org_id,
+        session_id=session_id,
+        org_id=org_id,
         org_role=org_role,
     )
     return {"Authorization": f"Bearer {token}"}
@@ -375,10 +383,17 @@ async def test_approval_interrupt_resume_concurrency_and_rbac(
     transcript_repo = SqlAlchemyTaskTranscriptRepository(db_session)
     usage_repo = SqlAlchemyUsageRepository(session=db_session)
 
-    org = await org_repo.create_or_update(
-        clerk_org_id=f"org_{uuid.uuid4().hex[:12]}",
-        name="Guardrails Test Org",
-        slug=f"guard-org-{uuid.uuid4().hex[:8]}",
+    admin1, org, _am1, s_admin1 = await create_test_user_and_org(
+        db_session,
+        org_name="Guardrails Test Org",
+        org_slug=f"guard-org-{uuid.uuid4().hex[:8]}",
+        role="org:admin",
+    )
+    admin2, _am2, s_admin2 = await add_test_member(
+        db_session, org_id=org.id, role="org:admin"
+    )
+    member_u, _mm, s_member = await add_test_member(
+        db_session, org_id=org.id, role="org:member"
     )
     repo = await repo_repo.create(
         org_id=org.id,
@@ -453,7 +468,9 @@ async def test_approval_interrupt_resume_concurrency_and_rbac(
     # 1. /respond rejects approval pauses with 409 Conflict
     respond_res = await client.post(
         f"/api/v1/tasks/{task.id}/respond",
-        headers=_auth_headers(org.clerk_org_id, org_role="org:admin"),
+        headers=_auth_headers(
+            org.id, user_id=admin1.id, session_id=s_admin1.id, org_role="org:admin"
+        ),
         json={"response": "Approve"},
     )
     assert respond_res.status_code == 409
@@ -461,7 +478,9 @@ async def test_approval_interrupt_resume_concurrency_and_rbac(
     # 2. Non-admin receives 403 on approval decision
     member_res = await client.post(
         f"/api/v1/tasks/{task.id}/approvals/{pending_approval.id}/decision",
-        headers=_auth_headers(org.clerk_org_id, org_role="org:member"),
+        headers=_auth_headers(
+            org.id, user_id=member_u.id, session_id=s_member.id, org_role="org:member"
+        ),
         json={"decision": "approved"},
     )
     assert member_res.status_code == 403
@@ -469,7 +488,9 @@ async def test_approval_interrupt_resume_concurrency_and_rbac(
     # 3. GET /api/v1/tasks/{task_id} includes pending_approval and budget_summary
     detail_res = await client.get(
         f"/api/v1/tasks/{task.id}",
-        headers=_auth_headers(org.clerk_org_id, org_role="org:member"),
+        headers=_auth_headers(
+            org.id, user_id=member_u.id, session_id=s_member.id, org_role="org:member"
+        ),
     )
     assert detail_res.status_code == 200
     detail_json = detail_res.json()
@@ -480,7 +501,7 @@ async def test_approval_interrupt_resume_concurrency_and_rbac(
     admin_res = await client.post(
         f"/api/v1/tasks/{task.id}/approvals/{pending_approval.id}/decision",
         headers=_auth_headers(
-            org.clerk_org_id, org_role="org:admin", user_id="admin_1"
+            org.id, user_id=admin1.id, session_id=s_admin1.id, org_role="org:admin"
         ),
         json={"decision": "approved", "note": "Looks safe"},
     )
@@ -497,7 +518,7 @@ async def test_approval_interrupt_resume_concurrency_and_rbac(
     conflict_res = await client.post(
         f"/api/v1/tasks/{task.id}/approvals/{pending_approval.id}/decision",
         headers=_auth_headers(
-            org.clerk_org_id, org_role="org:admin", user_id="admin_2"
+            org.id, user_id=admin2.id, session_id=s_admin2.id, org_role="org:admin"
         ),
         json={"decision": "rejected"},
     )
@@ -568,8 +589,7 @@ async def test_budget_cap_and_watchdog_approval_expiry(
     transcript_repo = SqlAlchemyTaskTranscriptRepository(db_session)
     usage_repo = SqlAlchemyUsageRepository(session=db_session)
 
-    org = await org_repo.create_or_update(
-        clerk_org_id=f"org_{uuid.uuid4().hex[:12]}",
+    org = await org_repo.create(
         name="Budget Halt Org",
         slug=f"budget-org-{uuid.uuid4().hex[:8]}",
         settings={"max_task_cost_cents": 1, "max_monthly_org_cost_cents": 10000},
@@ -729,13 +749,16 @@ async def test_guardrails_and_usage_api_endpoints(
     client: AsyncClient, db_session: AsyncSession
 ):
     """Verify org guardrails, usage, repositories list, and overrides APIs."""
-    org_repo = SqlAlchemyOrganizationRepository(db_session)
     repo_repo = SqlAlchemyRepositoryRepository(db_session)
 
-    org = await org_repo.create_or_update(
-        clerk_org_id=f"org_{uuid.uuid4().hex[:12]}",
-        name="API Guardrails Org",
-        slug=f"api-guard-{uuid.uuid4().hex[:8]}",
+    admin_u, org, _am, s_admin = await create_test_user_and_org(
+        db_session,
+        org_name="API Guardrails Org",
+        org_slug=f"api-guard-{uuid.uuid4().hex[:8]}",
+        role="org:admin",
+    )
+    member_u, _mm, s_member = await add_test_member(
+        db_session, org_id=org.id, role="org:member"
     )
     repo = await repo_repo.create(
         org_id=org.id,
@@ -747,17 +770,24 @@ async def test_guardrails_and_usage_api_endpoints(
     )
     await db_session.commit()
 
+    member_hdrs = _auth_headers(
+        org.id, user_id=member_u.id, session_id=s_member.id, org_role="org:member"
+    )
+    admin_hdrs = _auth_headers(
+        org.id, user_id=admin_u.id, session_id=s_admin.id, org_role="org:admin"
+    )
+
     # Member can read guardrails, usage, and repositories
     g_res = await client.get(
         "/api/v1/organizations/guardrails",
-        headers=_auth_headers(org.clerk_org_id, org_role="org:member"),
+        headers=member_hdrs,
     )
     assert g_res.status_code == 200
     assert g_res.json()["max_task_cost_cents"] == 500
 
     u_res = await client.get(
         "/api/v1/organizations/usage",
-        headers=_auth_headers(org.clerk_org_id, org_role="org:member"),
+        headers=member_hdrs,
     )
     assert u_res.status_code == 200
     assert u_res.json()["total_cost_cents"] == 0
@@ -765,14 +795,14 @@ async def test_guardrails_and_usage_api_endpoints(
 
     bad_month = await client.get(
         "/api/v1/organizations/usage?month=2026-13",
-        headers=_auth_headers(org.clerk_org_id, org_role="org:member"),
+        headers=member_hdrs,
     )
     assert bad_month.status_code == 422
 
     # Member cannot PATCH org settings or repo guardrails (403)
     mem_patch = await client.patch(
         f"/api/v1/repositories/{repo.id}/guardrails",
-        headers=_auth_headers(org.clerk_org_id, org_role="org:member"),
+        headers=member_hdrs,
         json={"max_task_cost_cents": 200},
     )
     assert mem_patch.status_code == 403
@@ -780,14 +810,14 @@ async def test_guardrails_and_usage_api_endpoints(
     # Admin updates org settings; protected_branch_guard=false rejected (422)
     bad_settings = await client.patch(
         "/api/v1/organizations/settings",
-        headers=_auth_headers(org.clerk_org_id, org_role="org:admin"),
+        headers=admin_hdrs,
         json={"protected_branch_guard": False},
     )
     assert bad_settings.status_code == 422
 
     ok_settings = await client.patch(
         "/api/v1/organizations/settings",
-        headers=_auth_headers(org.clerk_org_id, org_role="org:admin"),
+        headers=admin_hdrs,
         json={
             "max_task_cost_cents": 750,
             "network_egress_mode": "allowlist",
@@ -799,7 +829,7 @@ async def test_guardrails_and_usage_api_endpoints(
     # Admin updates repository override while preserving test_command
     patch_repo = await client.patch(
         f"/api/v1/repositories/{repo.id}/guardrails",
-        headers=_auth_headers(org.clerk_org_id, org_role="org:admin"),
+        headers=admin_hdrs,
         json={"max_task_cost_cents": 300, "timeout_minutes": 20},
     )
     assert patch_repo.status_code == 200
@@ -809,7 +839,7 @@ async def test_guardrails_and_usage_api_endpoints(
     # Sending null removes override and falls back to org default (750)
     clear_repo = await client.patch(
         f"/api/v1/repositories/{repo.id}/guardrails",
-        headers=_auth_headers(org.clerk_org_id, org_role="org:admin"),
+        headers=admin_hdrs,
         json={"max_task_cost_cents": None},
     )
     assert clear_repo.status_code == 200
@@ -818,7 +848,7 @@ async def test_guardrails_and_usage_api_endpoints(
 
     repos_res = await client.get(
         "/api/v1/repositories",
-        headers=_auth_headers(org.clerk_org_id, org_role="org:member"),
+        headers=member_hdrs,
     )
     assert repos_res.status_code == 200
     assert repos_res.json()["total"] == 1
@@ -1031,15 +1061,20 @@ async def test_approval_rejection_cross_org_and_repo_404(
     transcript_repo = SqlAlchemyTaskTranscriptRepository(db_session)
     usage_repo = SqlAlchemyUsageRepository(session=db_session)
 
-    org = await org_repo.create_or_update(
-        clerk_org_id=f"org_{uuid.uuid4().hex[:12]}",
-        name="Reject Org",
-        slug=f"reject-{uuid.uuid4().hex[:8]}",
+    admin_u, org, _am, s_admin = await create_test_user_and_org(
+        db_session,
+        org_name="Reject Org",
+        org_slug=f"reject-{uuid.uuid4().hex[:8]}",
+        role="org:admin",
     )
-    other_org = await org_repo.create_or_update(
-        clerk_org_id=f"org_{uuid.uuid4().hex[:12]}",
-        name="Other Org",
-        slug=f"other-{uuid.uuid4().hex[:8]}",
+    member_u, _mm, s_member = await add_test_member(
+        db_session, org_id=org.id, role="org:member"
+    )
+    other_admin, other_org, _oam, s_other = await create_test_user_and_org(
+        db_session,
+        org_name="Other Org",
+        org_slug=f"other-{uuid.uuid4().hex[:8]}",
+        role="org:admin",
     )
     repo = await repo_repo.create(
         org_id=org.id,
@@ -1061,13 +1096,17 @@ async def test_approval_rejection_cross_org_and_repo_404(
     missing_id = uuid.uuid4()
     r404 = await client.get(
         f"/api/v1/repositories/{missing_id}/guardrails",
-        headers=_auth_headers(org.clerk_org_id, org_role="org:member"),
+        headers=_auth_headers(
+            org.id, user_id=member_u.id, session_id=s_member.id, org_role="org:member"
+        ),
     )
     assert r404.status_code == 404
 
     p404 = await client.patch(
         f"/api/v1/repositories/{missing_id}/guardrails",
-        headers=_auth_headers(org.clerk_org_id, org_role="org:admin"),
+        headers=_auth_headers(
+            org.id, user_id=admin_u.id, session_id=s_admin.id, org_role="org:admin"
+        ),
         json={"max_task_cost_cents": 200},
     )
     assert p404.status_code == 404
@@ -1112,14 +1151,21 @@ async def test_approval_rejection_cross_org_and_repo_404(
 
     cross_org_res = await client.post(
         f"/api/v1/tasks/{task.id}/approvals/{pending.id}/decision",
-        headers=_auth_headers(other_org.clerk_org_id, org_role="org:admin"),
+        headers=_auth_headers(
+            other_org.id,
+            user_id=other_admin.id,
+            session_id=s_other.id,
+            org_role="org:admin",
+        ),
         json={"decision": "rejected"},
     )
     assert cross_org_res.status_code == 403
 
     rej_res = await client.post(
         f"/api/v1/tasks/{task.id}/approvals/{pending.id}/decision",
-        headers=_auth_headers(org.clerk_org_id, org_role="org:admin"),
+        headers=_auth_headers(
+            org.id, user_id=admin_u.id, session_id=s_admin.id, org_role="org:admin"
+        ),
         json={"decision": "rejected", "note": "Too risky"},
     )
     assert rej_res.status_code == 200
@@ -1148,11 +1194,12 @@ async def test_large_diff_gate_cycle_limit_and_partial_diff_on_budget_halt(
     transcript_repo = SqlAlchemyTaskTranscriptRepository(db_session)
     usage_repo = SqlAlchemyUsageRepository(session=db_session)
 
-    org = await org_repo.create_or_update(
-        clerk_org_id=f"org_{uuid.uuid4().hex[:12]}",
-        name="Caps Org",
-        slug=f"caps-{uuid.uuid4().hex[:8]}",
-        settings={"large_diff_lines_threshold": 1, "max_cycles": 1},
+    caps_user, org, _cm, s_caps = await create_test_user_and_org(
+        db_session,
+        org_name="Caps Org",
+        org_slug=f"caps-{uuid.uuid4().hex[:8]}",
+        role="org:member",
+        settings_dict={"large_diff_lines_threshold": 1, "max_cycles": 1},
     )
     repo = await repo_repo.create(
         org_id=org.id,
@@ -1218,7 +1265,7 @@ async def test_large_diff_gate_cycle_limit_and_partial_diff_on_budget_halt(
     assert ld_app is not None
     assert ld_app.risk_category == "large_diff"
     await approval_repo.decide_atomic(
-        org.id, task_ld.id, ld_app.id, "approved", "admin_1"
+        org.id, task_ld.id, ld_app.id, "approved", caps_user.id
     )
     await db_session.commit()
     done_ld = await uc.resume(
@@ -1262,7 +1309,9 @@ async def test_large_diff_gate_cycle_limit_and_partial_diff_on_budget_halt(
 
     bdg_res = await client.get(
         f"/api/v1/tasks/{task_bdg.id}",
-        headers=_auth_headers(org.clerk_org_id, org_role="org:member"),
+        headers=_auth_headers(
+            org.id, user_id=caps_user.id, session_id=s_caps.id, org_role="org:member"
+        ),
     )
     assert bdg_res.status_code == 200
     partial_diff = bdg_res.json()["budget_summary"]["partial_diff"]

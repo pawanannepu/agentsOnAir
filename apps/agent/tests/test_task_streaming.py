@@ -1,15 +1,12 @@
-"""Tests for live task streaming, Clerk auth, LangGraph interrupt, and ARQ watchdog."""
+"""Tests for task streaming, self-hosted auth, LangGraph interrupt, & ARQ watchdog."""
 
 import asyncio
 import gzip
 import uuid
 from datetime import UTC, datetime, timedelta
 
-import jwt
 import pytest
 import pytest_asyncio
-from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
@@ -19,10 +16,14 @@ from app.application.use_cases.run_autonomous_loop import RunAutonomousLoopUseCa
 from app.core.config import settings
 from app.infrastructure.db.models.audit_log import AuditLogModel
 from app.infrastructure.db.models.organization import OrganizationModel
+from app.infrastructure.db.models.organization_membership import (
+    OrganizationMembershipModel,
+)
 from app.infrastructure.db.models.repository import RepositoryModel
 from app.infrastructure.db.models.sandbox_run import SandboxRunModel
 from app.infrastructure.db.models.task import TaskModel
 from app.infrastructure.db.models.task_run import TaskRunModel
+from app.infrastructure.db.models.user import UserModel
 from app.infrastructure.db.repositories.audit_log_repository import (
     SqlAlchemyAuditLogRepository,
 )
@@ -64,74 +65,42 @@ from app.infrastructure.sandbox.e2b_sandbox import E2BSandboxProvider
 from app.infrastructure.sandbox.mock_sandbox import MockSandboxProvider
 from app.infrastructure.sandbox.registry import SandboxRegistry, get_sandbox_registry
 from app.main import app
+from tests.auth_test_helpers import (
+    create_test_user_and_org,
+    generate_ed25519_keypair,
+    make_auth_jwt,
+)
 
 
 @pytest.fixture(scope="module")
-def rsa_keypair() -> tuple[bytes, str]:
-    """Generate an ephemeral RS256 keypair for testing Clerk JWT verification."""
-    private_key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
-    private_pem = private_key.private_bytes(
-        encoding=serialization.Encoding.PEM,
-        format=serialization.PrivateFormat.PKCS8,
-        encryption_algorithm=serialization.NoEncryption(),
-    )
-    public_pem = (
-        private_key.public_key()
-        .public_bytes(
-            encoding=serialization.Encoding.PEM,
-            format=serialization.PublicFormat.SubjectPublicKeyInfo,
-        )
-        .decode("utf-8")
-    )
-    return private_pem, public_pem
-
-
-def _make_clerk_jwt(
-    private_pem: bytes,
-    *,
-    user_id: str = "user_clerk_test_1",
-    clerk_org_id: str | None = None,
-    expired: bool = False,
-) -> str:
-    now = datetime.now(UTC)
-    exp = now - timedelta(minutes=5) if expired else now + timedelta(minutes=15)
-    payload: dict = {
-        "sub": user_id,
-        "iat": int(now.timestamp()),
-        "exp": int(exp.timestamp()),
-    }
-    if clerk_org_id:
-        payload["org_id"] = clerk_org_id
-    return jwt.encode(payload, private_pem, algorithm="RS256")
+def rsa_keypair() -> tuple[str, str]:
+    """Generate an ephemeral Ed25519 keypair for self-hosted JWT verification."""
+    return generate_ed25519_keypair()
 
 
 @pytest.fixture(autouse=True)
-def configure_clerk_test_key(rsa_keypair, monkeypatch):
-    """Configure CLERK_JWT_KEY for all streaming endpoint tests."""
+def configure_auth_test_key(rsa_keypair, monkeypatch):
+    """Configure AUTH_JWT_PUBLIC_KEY for all streaming endpoint tests."""
     _priv, pub = rsa_keypair
-    monkeypatch.setattr(settings, "CLERK_JWT_KEY", pub)
+    monkeypatch.setattr(settings, "AUTH_JWT_PUBLIC_KEY", pub)
 
 
 @pytest_asyncio.fixture
 async def sample_task(db_session: AsyncSession):
-    """Seed test organization, repository, and task."""
-    org_id = uuid.uuid4()
+    """Seed test user, organization, membership, session, repository, and task."""
+    user, org, _membership, session = await create_test_user_and_org(
+        db_session,
+        org_name="Streaming Org",
+        org_slug=f"stream-{uuid.uuid4().hex[:8]}",
+        role="org:admin",
+    )
     repo_id = uuid.uuid4()
     task_id = uuid.uuid4()
-    clerk_org_id = f"org_stream_{org_id.hex[:8]}"
-
-    org = OrganizationModel(
-        id=org_id,
-        clerk_org_id=clerk_org_id,
-        name="Streaming Org",
-        slug=f"stream-{org_id.hex[:8]}",
-    )
-    db_session.add(org)
 
     repo = RepositoryModel(
         id=repo_id,
-        org_id=org_id,
-        github_repo_id=123456,
+        org_id=org.id,
+        github_repo_id=random_github_id(org.id),
         github_installation_id=654321,
         name="stream-repo",
         full_name="org/stream-repo",
@@ -140,8 +109,9 @@ async def sample_task(db_session: AsyncSession):
 
     task = TaskModel(
         id=task_id,
-        org_id=org_id,
+        org_id=org.id,
         repo_id=repo_id,
+        created_by_user_id=user.id,
         title="Live streaming task",
         description="Verify SSE and human collaboration",
         status="in_progress",
@@ -151,11 +121,16 @@ async def sample_task(db_session: AsyncSession):
     await db_session.commit()
 
     return {
-        "org_id": org_id,
-        "clerk_org_id": clerk_org_id,
+        "user_id": user.id,
+        "session_id": session.id,
+        "org_id": org.id,
         "repo_id": repo_id,
         "task_id": task_id,
     }
+
+
+def random_github_id(seed: uuid.UUID) -> int:
+    return int(seed.int % 90000000) + 10000000
 
 
 @pytest.mark.asyncio
@@ -163,7 +138,13 @@ async def test_sse_events_and_cursor_replay(client, sample_task, rsa_keypair):
     priv, _pub = rsa_keypair
     org_id = sample_task["org_id"]
     task_id = sample_task["task_id"]
-    token = _make_clerk_jwt(priv, clerk_org_id=sample_task["clerk_org_id"])
+    token = make_auth_jwt(
+        priv,
+        user_id=sample_task["user_id"],
+        session_id=sample_task["session_id"],
+        org_id=org_id,
+        org_role="org:admin",
+    )
     auth_headers = {"Authorization": f"Bearer {token}"}
     streamer = get_event_streamer()
 
@@ -216,7 +197,7 @@ async def test_sse_events_and_cursor_replay(client, sample_task, rsa_keypair):
 
 
 @pytest.mark.asyncio
-async def test_clerk_auth_and_tenant_isolation(
+async def test_self_hosted_auth_and_tenant_isolation(
     client, sample_task, db_session, rsa_keypair
 ):
     priv, _pub = rsa_keypair
@@ -227,8 +208,13 @@ async def test_clerk_auth_and_tenant_isolation(
     assert unauth.status_code == 401
 
     # 2. Expired token -> 401
-    expired_tok = _make_clerk_jwt(
-        priv, clerk_org_id=sample_task["clerk_org_id"], expired=True
+    expired_tok = make_auth_jwt(
+        priv,
+        user_id=sample_task["user_id"],
+        session_id=sample_task["session_id"],
+        org_id=sample_task["org_id"],
+        org_role="org:admin",
+        expired=True,
     )
     exp_resp = await client.post(
         f"/api/v1/tasks/{task_id}/intervene",
@@ -238,16 +224,20 @@ async def test_clerk_auth_and_tenant_isolation(
     assert exp_resp.status_code == 401
 
     # 3. Other organization -> 403 Forbidden
-    other_org = OrganizationModel(
-        id=uuid.uuid4(),
-        clerk_org_id=f"org_other_{uuid.uuid4().hex[:8]}",
-        name="Other Org",
-        slug=f"other-{uuid.uuid4().hex[:8]}",
+    other_user, other_org, _om, other_session = await create_test_user_and_org(
+        db_session,
+        org_name="Other Org",
+        org_slug=f"other-{uuid.uuid4().hex[:8]}",
     )
-    db_session.add(other_org)
     await db_session.commit()
 
-    other_tok = _make_clerk_jwt(priv, clerk_org_id=other_org.clerk_org_id)
+    other_tok = make_auth_jwt(
+        priv,
+        user_id=other_user.id,
+        session_id=other_session.id,
+        org_id=other_org.id,
+        org_role="org:admin",
+    )
     cross_resp = await client.get(
         f"/api/v1/tasks/{task_id}/transcript",
         headers={"Authorization": f"Bearer {other_tok}"},
@@ -262,8 +252,12 @@ async def test_task_interventions_and_concurrency(
     priv, _pub = rsa_keypair
     org_id = sample_task["org_id"]
     task_id = sample_task["task_id"]
-    token = _make_clerk_jwt(
-        priv, user_id="user_collab_1", clerk_org_id=sample_task["clerk_org_id"]
+    token = make_auth_jwt(
+        priv,
+        user_id=sample_task["user_id"],
+        session_id=sample_task["session_id"],
+        org_id=org_id,
+        org_role="org:admin",
     )
     headers = {"Authorization": f"Bearer {token}"}
 
@@ -283,7 +277,7 @@ async def test_task_interventions_and_concurrency(
     interventions = await intervention_repo.list_by_task(org_id, task_id)
     assert len(interventions) == 1
     assert interventions[0].id == intervention_id
-    assert interventions[0].clerk_user_id == "user_collab_1"
+    assert interventions[0].user_id == sample_task["user_id"]
     assert interventions[0].payload["message"] == "Please prioritize safety checks"
 
     # 2. Put task into awaiting_input state
@@ -327,11 +321,18 @@ async def test_task_interventions_and_concurrency(
 async def test_concurrent_respond_race_returns_200_and_409(rsa_keypair):
     """Regression test: two simultaneous POST /respond requests return 200 and 409."""
     priv, _pub = rsa_keypair
+    user_id = uuid.uuid4()
+    session_id = uuid.uuid4()
     org_id = uuid.uuid4()
     repo_id = uuid.uuid4()
     task_id = uuid.uuid4()
-    clerk_org_id = f"org_race_{org_id.hex[:8]}"
-    token = _make_clerk_jwt(priv, user_id="user_race", clerk_org_id=clerk_org_id)
+    token = make_auth_jwt(
+        priv,
+        user_id=user_id,
+        session_id=session_id,
+        org_id=org_id,
+        org_role="org:admin",
+    )
     headers = {"Authorization": f"Bearer {token}"}
 
     engine = create_async_engine(settings.DATABASE_URL, poolclass=NullPool)
@@ -354,11 +355,25 @@ async def test_concurrent_respond_race_returns_200_and_409(rsa_keypair):
 
     async with local_factory() as db:
         db.add(
+            UserModel(
+                id=user_id,
+                email=f"race_{user_id.hex[:8]}@example.com",
+                username=f"race_{user_id.hex[:8]}",
+            )
+        )
+        db.add(
             OrganizationModel(
                 id=org_id,
-                clerk_org_id=clerk_org_id,
                 name="Race Org",
                 slug=f"race-{org_id.hex[:8]}",
+            )
+        )
+        db.add(
+            OrganizationMembershipModel(
+                id=uuid.uuid4(),
+                org_id=org_id,
+                user_id=user_id,
+                role="org:admin",
             )
         )
         db.add(
@@ -419,7 +434,13 @@ async def test_task_abort_action(client, sample_task, db_session, rsa_keypair):
     priv, _pub = rsa_keypair
     org_id = sample_task["org_id"]
     task_id = sample_task["task_id"]
-    token = _make_clerk_jwt(priv, clerk_org_id=sample_task["clerk_org_id"])
+    token = make_auth_jwt(
+        priv,
+        user_id=sample_task["user_id"],
+        session_id=sample_task["session_id"],
+        org_id=org_id,
+        org_role="org:admin",
+    )
     headers = {"Authorization": f"Bearer {token}"}
 
     abort_resp = await client.post(
@@ -459,8 +480,7 @@ async def test_langgraph_interrupt_resume_and_watchdog_timeout(
     transcript_repo = SqlAlchemyTaskTranscriptRepository(db_session)
     intervention_repo = SqlAlchemyTaskInterventionRepository(db_session)
 
-    org = await org_repo.create_or_update(
-        clerk_org_id=f"org_lg_{uuid.uuid4().hex[:8]}",
+    org = await org_repo.create(
         name="LangGraph Org",
         slug=f"lg-{uuid.uuid4().hex[:8]}",
     )
@@ -616,7 +636,13 @@ async def test_transcript_archival_and_compression(
     priv, _pub = rsa_keypair
     org_id = sample_task["org_id"]
     task_id = sample_task["task_id"]
-    token = _make_clerk_jwt(priv, clerk_org_id=sample_task["clerk_org_id"])
+    token = make_auth_jwt(
+        priv,
+        user_id=sample_task["user_id"],
+        session_id=sample_task["session_id"],
+        org_id=org_id,
+        org_role="org:admin",
+    )
     headers = {"Authorization": f"Bearer {token}"}
     streamer = get_event_streamer()
 
@@ -699,7 +725,13 @@ async def test_sse_events_terminal_task_drains_and_closes(
     priv, _pub = rsa_keypair
     org_id = sample_task["org_id"]
     task_id = sample_task["task_id"]
-    token = _make_clerk_jwt(priv, clerk_org_id=sample_task["clerk_org_id"])
+    token = make_auth_jwt(
+        priv,
+        user_id=sample_task["user_id"],
+        session_id=sample_task["session_id"],
+        org_id=org_id,
+        org_role="org:admin",
+    )
     headers = {"Authorization": f"Bearer {token}"}
     streamer = get_event_streamer()
 
@@ -737,7 +769,13 @@ async def test_sse_events_live_terminal_status_closes_stream(
     priv, _pub = rsa_keypair
     org_id = sample_task["org_id"]
     task_id = sample_task["task_id"]
-    token = _make_clerk_jwt(priv, clerk_org_id=sample_task["clerk_org_id"])
+    token = make_auth_jwt(
+        priv,
+        user_id=sample_task["user_id"],
+        session_id=sample_task["session_id"],
+        org_id=org_id,
+        org_role="org:admin",
+    )
     streamer = get_event_streamer()
 
     async def publish_later():
@@ -777,23 +815,33 @@ async def test_sse_events_rejects_other_org_and_missing_task(
     priv, _pub = rsa_keypair
     task_id = sample_task["task_id"]
 
-    other_org = OrganizationModel(
-        id=uuid.uuid4(),
-        clerk_org_id=f"org_sse_other_{uuid.uuid4().hex[:8]}",
-        name="Other SSE Org",
-        slug=f"sse-other-{uuid.uuid4().hex[:8]}",
+    other_user, other_org, _om, other_session = await create_test_user_and_org(
+        db_session,
+        org_name="Other SSE Org",
+        org_slug=f"sse-other-{uuid.uuid4().hex[:8]}",
     )
-    db_session.add(other_org)
     await db_session.commit()
 
-    other_token = _make_clerk_jwt(priv, clerk_org_id=other_org.clerk_org_id)
+    other_token = make_auth_jwt(
+        priv,
+        user_id=other_user.id,
+        session_id=other_session.id,
+        org_id=other_org.id,
+        org_role="org:admin",
+    )
     forbidden = await client.get(
         f"/api/v1/tasks/{task_id}/events",
         headers={"Authorization": f"Bearer {other_token}"},
     )
     assert forbidden.status_code == 403
 
-    own_token = _make_clerk_jwt(priv, clerk_org_id=sample_task["clerk_org_id"])
+    own_token = make_auth_jwt(
+        priv,
+        user_id=sample_task["user_id"],
+        session_id=sample_task["session_id"],
+        org_id=sample_task["org_id"],
+        org_role="org:admin",
+    )
     missing = await client.get(
         f"/api/v1/tasks/{uuid.uuid4()}/events",
         headers={"Authorization": f"Bearer {own_token}"},
@@ -809,7 +857,13 @@ async def test_get_task_exposes_interruption_metadata(
     priv, _pub = rsa_keypair
     org_id = sample_task["org_id"]
     task_id = sample_task["task_id"]
-    token = _make_clerk_jwt(priv, clerk_org_id=sample_task["clerk_org_id"])
+    token = make_auth_jwt(
+        priv,
+        user_id=sample_task["user_id"],
+        session_id=sample_task["session_id"],
+        org_id=org_id,
+        org_role="org:admin",
+    )
 
     expires_at = datetime.now(UTC) + timedelta(minutes=15)
     task_repo = SqlAlchemyTaskRepository(db_session)
@@ -845,7 +899,13 @@ async def test_intervene_rejects_terminal_task_and_invalid_payload(
     priv, _pub = rsa_keypair
     org_id = sample_task["org_id"]
     task_id = sample_task["task_id"]
-    token = _make_clerk_jwt(priv, clerk_org_id=sample_task["clerk_org_id"])
+    token = make_auth_jwt(
+        priv,
+        user_id=sample_task["user_id"],
+        session_id=sample_task["session_id"],
+        org_id=org_id,
+        org_role="org:admin",
+    )
     headers = {"Authorization": f"Bearer {token}"}
 
     bad_action = await client.post(
@@ -885,7 +945,13 @@ async def test_respond_rejects_non_awaiting_task_and_empty_response(
     priv, _pub = rsa_keypair
     org_id = sample_task["org_id"]
     task_id = sample_task["task_id"]
-    token = _make_clerk_jwt(priv, clerk_org_id=sample_task["clerk_org_id"])
+    token = make_auth_jwt(
+        priv,
+        user_id=sample_task["user_id"],
+        session_id=sample_task["session_id"],
+        org_id=org_id,
+        org_role="org:admin",
+    )
     headers = {"Authorization": f"Bearer {token}"}
 
     empty_resp = await client.post(
@@ -913,8 +979,12 @@ async def test_abort_awaiting_input_terminates_paused_sandbox_and_records_audit(
     priv, _pub = rsa_keypair
     org_id = sample_task["org_id"]
     task_id = sample_task["task_id"]
-    token = _make_clerk_jwt(
-        priv, user_id="user_abort_op", clerk_org_id=sample_task["clerk_org_id"]
+    token = make_auth_jwt(
+        priv,
+        user_id=sample_task["user_id"],
+        session_id=sample_task["session_id"],
+        org_id=org_id,
+        org_role="org:admin",
     )
     headers = {"Authorization": f"Bearer {token}"}
 
@@ -970,7 +1040,7 @@ async def test_abort_awaiting_input_terminates_paused_sandbox_and_records_audit(
         )
     ).scalar_one_or_none()
     assert audit_row is not None
-    assert audit_row.actor_id == "user_abort_op"
+    assert audit_row.actor_id == str(sample_task["user_id"])
 
 
 @pytest.mark.asyncio
@@ -978,7 +1048,6 @@ async def test_use_case_collects_and_marks_developer_guidance_applied(
     db_session: AsyncSession,
 ):
     """covers: AC-3 - Autonomous loop consumes unapplied guidance and marks applied."""
-    org_repo = SqlAlchemyOrganizationRepository(db_session)
     repo_repo = SqlAlchemyRepositoryRepository(db_session)
     task_repo = SqlAlchemyTaskRepository(db_session)
     task_run_repo = SqlAlchemyTaskRunRepository(db_session)
@@ -988,10 +1057,10 @@ async def test_use_case_collects_and_marks_developer_guidance_applied(
     transcript_repo = SqlAlchemyTaskTranscriptRepository(db_session)
     intervention_repo = SqlAlchemyTaskInterventionRepository(db_session)
 
-    org = await org_repo.create_or_update(
-        clerk_org_id=f"org_guide_{uuid.uuid4().hex[:8]}",
-        name="Guidance Org",
-        slug=f"guide-{uuid.uuid4().hex[:8]}",
+    user, org, _membership, _session = await create_test_user_and_org(
+        db_session,
+        org_name="Guidance Org",
+        org_slug=f"guide-{uuid.uuid4().hex[:8]}",
     )
     repo = await repo_repo.create(
         org_id=org.id,
@@ -1010,7 +1079,7 @@ async def test_use_case_collects_and_marks_developer_guidance_applied(
     await intervention_repo.create(
         org_id=org.id,
         task_id=task.id,
-        clerk_user_id="user_guide_1",
+        user_id=user.id,
         intervention_type="guidance",
         payload={"message": "Use uv instead of pip"},
     )
@@ -1064,8 +1133,7 @@ async def test_watchdog_skips_non_awaiting_and_stale_expiration_and_archives_tra
     task_run_repo = SqlAlchemyTaskRunRepository(db_session)
     transcript_repo = SqlAlchemyTaskTranscriptRepository(db_session)
 
-    org = await org_repo.create_or_update(
-        clerk_org_id=f"org_wd_{uuid.uuid4().hex[:8]}",
+    org = await org_repo.create(
         name="Watchdog Org",
         slug=f"wd-{uuid.uuid4().hex[:8]}",
     )

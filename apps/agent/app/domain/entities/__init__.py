@@ -3,6 +3,10 @@
 from app.domain.entities.audit_log import AuditLog
 from app.domain.entities.credential import Credential, CredentialMetadata
 from app.domain.entities.organization import Organization
+from app.domain.entities.organization_membership import (
+    OrganizationInvitation,
+    OrganizationMembership,
+)
 from app.domain.entities.pr_review_finding import PRReviewFinding
 from app.domain.entities.pull_request_review import PullRequestReview
 from app.domain.entities.repository import Repository
@@ -24,14 +28,19 @@ from app.domain.entities.task_intervention import TaskIntervention
 from app.domain.entities.task_run import TaskRun
 from app.domain.entities.task_transcript import TaskTranscript
 from app.domain.entities.usage import OrgMonthlyUsage, UsageEvent, UsageRecordResult
+from app.domain.entities.user import AuthToken, OAuthAccount, User, UserSession
 
 __all__ = [
     "AuditLog",
+    "AuthToken",
     "Credential",
     "CredentialMetadata",
     "EffectiveReviewRule",
+    "OAuthAccount",
     "OrgMonthlyUsage",
     "Organization",
+    "OrganizationInvitation",
+    "OrganizationMembership",
     "PRReviewFinding",
     "PullRequestReview",
     "Repository",
@@ -49,4 +58,6 @@ __all__ = [
     "TaskTranscript",
     "UsageEvent",
     "UsageRecordResult",
+    "User",
+    "UserSession",
 ]

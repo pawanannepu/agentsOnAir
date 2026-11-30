@@ -10,7 +10,6 @@ class Organization:
     """Core tenant organization entity."""
 
     id: uuid.UUID
-    clerk_org_id: str
     name: str
     slug: str
     github_installation_id: int | None = None

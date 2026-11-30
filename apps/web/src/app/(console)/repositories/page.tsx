@@ -1,15 +1,10 @@
 import * as React from "react";
-import { isClerkPublishableKeyConfigured } from "@/lib/clerk-config";
-import { requireConsoleOrg } from "@/lib/clerk-server";
-import { ClerkRepositoriesView } from "./clerk-repositories-view";
+import { requireConsoleOrg } from "@/lib/auth-server";
 import { RepositoriesView } from "./repositories-view";
 
 async function RepositoriesContent() {
   const session = await requireConsoleOrg();
-  if (isClerkPublishableKeyConfigured() && !session.isPlaceholderBypass) {
-    return <ClerkRepositoriesView isAdmin={session.isAdmin} />;
-  }
-  return <RepositoriesView isAdmin={session.isAdmin} />;
+  return <RepositoriesView canLoadFromApi isAdmin={session.isAdmin} />;
 }
 
 export default function RepositoriesPage() {

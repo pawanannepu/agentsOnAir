@@ -55,7 +55,7 @@ class TaskApprovalRepository(Protocol):
         task_id: uuid.UUID,
         approval_id: uuid.UUID,
         decision: str,
-        decided_by_clerk_user_id: str,
+        decided_by_user_id: uuid.UUID | None,
         decision_note: str | None = None,
     ) -> TaskApproval | None:
         """Atomically transition a pending approval to approved or rejected."""

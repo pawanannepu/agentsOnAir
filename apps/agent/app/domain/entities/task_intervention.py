@@ -12,8 +12,8 @@ class TaskIntervention:
     id: uuid.UUID
     org_id: uuid.UUID
     task_id: uuid.UUID
-    clerk_user_id: str
     intervention_type: str
+    user_id: uuid.UUID | None = None
     task_run_id: uuid.UUID | None = None
     prompt_snapshot: str | None = None
     payload: dict = field(default_factory=dict)

@@ -75,8 +75,7 @@ async def test_autonomous_loop_happy_path(
     repo_repo = SqlAlchemyRepositoryRepository(db_session)
     task_repo = SqlAlchemyTaskRepository(db_session)
 
-    org = await org_repo.create_or_update(
-        clerk_org_id=f"org_{uuid.uuid4().hex[:12]}",
+    org = await org_repo.create(
         name="Tracer Bullet Org",
         slug=f"tb-org-{uuid.uuid4().hex[:8]}",
     )
@@ -153,8 +152,7 @@ async def test_autonomous_loop_iteration_repair_on_cycle_2(
     repo_repo = SqlAlchemyRepositoryRepository(db_session)
     task_repo = SqlAlchemyTaskRepository(db_session)
 
-    org = await org_repo.create_or_update(
-        clerk_org_id=f"org_{uuid.uuid4().hex[:12]}",
+    org = await org_repo.create(
         name="Repair Loop Org",
         slug=f"rep-org-{uuid.uuid4().hex[:8]}",
     )
@@ -222,8 +220,7 @@ async def test_autonomous_loop_broken_baseline_aborts_immediately(
     repo_repo = SqlAlchemyRepositoryRepository(db_session)
     task_repo = SqlAlchemyTaskRepository(db_session)
 
-    org = await org_repo.create_or_update(
-        clerk_org_id=f"org_{uuid.uuid4().hex[:12]}",
+    org = await org_repo.create(
         name="Baseline Fail Org",
         slug=f"bf-org-{uuid.uuid4().hex[:8]}",
     )
@@ -290,8 +287,7 @@ async def test_autonomous_loop_cycle_limit_exhausted(
     repo_repo = SqlAlchemyRepositoryRepository(db_session)
     task_repo = SqlAlchemyTaskRepository(db_session)
 
-    org = await org_repo.create_or_update(
-        clerk_org_id=f"org_{uuid.uuid4().hex[:12]}",
+    org = await org_repo.create(
         name="Exhaustion Org",
         slug=f"ex-org-{uuid.uuid4().hex[:8]}",
     )

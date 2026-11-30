@@ -1,5 +1,6 @@
 "use client";
 
+import * as React from "react";
 import Link from "next/link";
 import {
   FolderGit2,
@@ -20,47 +21,101 @@ import {
 } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { agentFetchJson } from "@/lib/review-api";
+import {
+  getTaskBadgeProps,
+  mapApiTaskToItem,
+  type TaskItem,
+  type TaskListApiResponse,
+} from "@/lib/task-api";
 
-const mockRecentTasks = [
-  {
-    id: "018f6c38-8921-7000-8000-000000000001",
-    title: "feat(auth): integrate Clerk JWKS JWT verification in FastAPI",
-    repo: "agentsOnAir/core",
-    branch: "feat/clerk-auth",
-    status: "running" as const,
-    duration: "2m 14s",
-    createdAt: "Just now",
-  },
-  {
-    id: "018f6c38-8921-7000-8000-000000000002",
-    title: "fix(db): add partial unique index for soft deleted organizations",
-    repo: "agentsOnAir/core",
-    branch: "fix/org-index",
-    status: "succeeded" as const,
-    duration: "4m 32s",
-    createdAt: "12m ago",
-  },
-  {
-    id: "018f6c38-8921-7000-8000-000000000003",
-    title: "review(pr): full repository AST context review on PR #42",
-    repo: "acme/web-platform",
-    branch: "refactor/payment-flow",
-    status: "awaiting_approval" as const,
-    duration: "1m 45s",
-    createdAt: "35m ago",
-  },
-  {
-    id: "018f6c38-8921-7000-8000-000000000004",
-    title: "chore(deps): update LangGraph and Langfuse trace exporter",
-    repo: "agentsOnAir/core",
-    branch: "chore/langgraph-v0.2",
-    status: "succeeded" as const,
-    duration: "3m 10s",
-    createdAt: "2h ago",
-  },
-];
+export interface HomeMetrics {
+  activeTasks: number;
+  awaitingReview: number;
+  completedTasks: number;
+  connectedRepos: number;
+}
 
-export function HomeView() {
+export interface HomeViewProps {
+  canLoadFromApi?: boolean;
+  initialTasks?: TaskItem[];
+  initialMetrics?: HomeMetrics;
+  getToken?: () => Promise<string | null>;
+}
+
+const DEFAULT_METRICS: HomeMetrics = {
+  activeTasks: 0,
+  awaitingReview: 0,
+  completedTasks: 0,
+  connectedRepos: 0,
+};
+
+export function HomeView({
+  canLoadFromApi = false,
+  initialTasks = [],
+  initialMetrics = DEFAULT_METRICS,
+  getToken,
+}: HomeViewProps) {
+  const [recentTasks, setRecentTasks] =
+    React.useState<TaskItem[]>(initialTasks);
+  const [metrics, setMetrics] = React.useState<HomeMetrics>(initialMetrics);
+  const [isLoading, setIsLoading] = React.useState(canLoadFromApi);
+
+  React.useEffect(() => {
+    if (!canLoadFromApi) {
+      return;
+    }
+    let active = true;
+
+    const loadOverview = async () => {
+      setIsLoading(true);
+      try {
+        const [tasksRes, reposRes] = await Promise.all([
+          agentFetchJson<TaskListApiResponse>("/api/v1/tasks?limit=5", {
+            getToken,
+          }),
+          agentFetchJson<{ total?: number }>("/api/v1/repositories?limit=1", {
+            getToken,
+          }),
+        ]);
+        if (!active) return;
+
+        if (tasksRes.ok) {
+          const counts = tasksRes.data.counts ?? {};
+          setRecentTasks((tasksRes.data.items ?? []).map(mapApiTaskToItem));
+          setMetrics((prev) => ({
+            activeTasks:
+              (counts.in_progress ?? 0) +
+              (counts.running ?? 0) +
+              (counts.queued ?? 0),
+            awaitingReview:
+              (counts.awaiting_approval ?? 0) + (counts.awaiting_input ?? 0),
+            completedTasks: (counts.completed ?? 0) + (counts.succeeded ?? 0),
+            connectedRepos: reposRes.ok
+              ? (reposRes.data.total ?? 0)
+              : prev.connectedRepos,
+          }));
+        } else if (reposRes.ok) {
+          setMetrics((prev) => ({
+            ...prev,
+            connectedRepos: reposRes.data.total ?? 0,
+          }));
+        }
+      } catch {
+        // Keep clean empty state when engine is unreachable
+      } finally {
+        if (active) {
+          setIsLoading(false);
+        }
+      }
+    };
+
+    void loadOverview();
+    return () => {
+      active = false;
+    };
+  }, [canLoadFromApi, getToken]);
+
   return (
     <div className="space-y-8">
       {/* Top Welcome and Quick Action Banner */}
@@ -81,9 +136,9 @@ export function HomeView() {
               Manage Repos
             </Link>
           </Button>
-          <Button asChild size="sm">
-            <Link href="/tasks">
-              <PlusCircle className="h-4 w-4 mr-1.5" />
+          <Button asChild size="sm" className="group">
+            <Link href="/tasks?new=1">
+              <PlusCircle className="h-4 w-4 mr-1.5 transition-transform duration-200 group-hover:rotate-90 motion-reduce:transition-none" />
               New Task
             </Link>
           </Button>
@@ -100,10 +155,18 @@ export function HomeView() {
             <Play className="h-4 w-4 text-emerald-400" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold font-mono">1</div>
+            <div className="text-2xl font-bold font-mono">
+              {metrics.activeTasks}
+            </div>
             <p className="text-xs text-muted-foreground mt-1 flex items-center gap-1.5">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-              Running in E2B microVM
+              {metrics.activeTasks > 0 ? (
+                <>
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                  Running in E2B microVM
+                </>
+              ) : (
+                "No active sandboxes"
+              )}
             </p>
           </CardContent>
         </Card>
@@ -116,9 +179,13 @@ export function HomeView() {
             <Clock className="h-4 w-4 text-amber-400" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold font-mono">1</div>
+            <div className="text-2xl font-bold font-mono">
+              {metrics.awaitingReview}
+            </div>
             <p className="text-xs text-muted-foreground mt-1">
-              Ready for human approval
+              {metrics.awaitingReview > 0
+                ? "Ready for human approval"
+                : "No tasks awaiting approval"}
             </p>
           </CardContent>
         </Card>
@@ -131,9 +198,13 @@ export function HomeView() {
             <CheckCircle2 className="h-4 w-4 text-emerald-400" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold font-mono">24</div>
-            <p className="text-xs text-emerald-400 mt-1 font-medium">
-              100% test pass rate
+            <div className="text-2xl font-bold font-mono">
+              {metrics.completedTasks}
+            </div>
+            <p className="text-xs text-muted-foreground mt-1">
+              {metrics.completedTasks > 0
+                ? "Completed autonomous runs"
+                : "No completed tasks yet"}
             </p>
           </CardContent>
         </Card>
@@ -146,9 +217,13 @@ export function HomeView() {
             <FolderGit2 className="h-4 w-4 text-blue-400" />
           </CardHeader>
           <CardContent>
-            <div className="text-2xl font-bold font-mono">3</div>
+            <div className="text-2xl font-bold font-mono">
+              {metrics.connectedRepos}
+            </div>
             <p className="text-xs text-muted-foreground mt-1">
-              GitHub App installed
+              {metrics.connectedRepos > 0
+                ? "GitHub App installed"
+                : "No repositories connected"}
             </p>
           </CardContent>
         </Card>
@@ -172,39 +247,49 @@ export function HomeView() {
           </div>
 
           <div className="divide-y divide-border rounded-xl border border-border bg-card overflow-hidden">
-            {mockRecentTasks.map((task) => (
-              <Link
-                key={task.id}
-                href={`/tasks/${task.id}`}
-                className="flex flex-col sm:flex-row sm:items-center justify-between p-4 hover:bg-muted/50 transition-colors gap-3"
-              >
-                <div className="space-y-1 min-w-0">
-                  <div className="flex items-center gap-2">
-                    <Badge
-                      variant={task.status}
-                      pulse={task.status === "running"}
-                    >
-                      {task.status.replace("_", " ")}
-                    </Badge>
-                    <span className="text-xs text-muted-foreground font-mono">
-                      {task.repo}
-                    </span>
-                  </div>
-                  <h3 className="text-sm font-medium text-foreground truncate">
-                    {task.title}
-                  </h3>
-                  <div className="flex items-center gap-3 text-xs text-muted-foreground font-mono">
-                    <span>branch: {task.branch}</span>
-                    <span>•</span>
-                    <span>duration: {task.duration}</span>
-                  </div>
-                </div>
+            {isLoading ? (
+              <div className="p-8 text-center text-sm text-muted-foreground">
+                Loading recent tasks...
+              </div>
+            ) : recentTasks.length === 0 ? (
+              <div className="p-8 text-center text-sm text-muted-foreground">
+                No recent execution tasks yet.
+              </div>
+            ) : (
+              recentTasks.map((task) => {
+                const badge = getTaskBadgeProps(task.status);
+                return (
+                  <Link
+                    key={task.id}
+                    href={`/tasks/${task.id}`}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between p-4 hover:bg-muted/50 transition-colors gap-3"
+                  >
+                    <div className="space-y-1 min-w-0">
+                      <div className="flex items-center gap-2">
+                        <Badge variant={badge.variant} pulse={badge.pulse}>
+                          {badge.label}
+                        </Badge>
+                        <span className="text-xs text-muted-foreground font-mono">
+                          {task.repo}
+                        </span>
+                      </div>
+                      <h3 className="text-sm font-medium text-foreground truncate">
+                        {task.title}
+                      </h3>
+                      <div className="flex items-center gap-3 text-xs text-muted-foreground font-mono">
+                        <span>branch: {task.branch}</span>
+                        <span>•</span>
+                        <span>duration: {task.duration}</span>
+                      </div>
+                    </div>
 
-                <div className="text-xs text-muted-foreground sm:text-right shrink-0">
-                  {task.createdAt}
-                </div>
-              </Link>
-            ))}
+                    <div className="text-xs text-muted-foreground sm:text-right shrink-0">
+                      {task.createdAt}
+                    </div>
+                  </Link>
+                );
+              })
+            )}
           </div>
         </div>
 

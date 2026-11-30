@@ -1,7 +1,5 @@
 import * as React from "react";
-import { isClerkPublishableKeyConfigured } from "@/lib/clerk-config";
-import { requireConsoleOrg } from "@/lib/clerk-server";
-import { ClerkTaskDetail } from "./clerk-task-detail";
+import { requireConsoleOrg } from "@/lib/auth-server";
 import { TaskDetailClient } from "./task-detail-client";
 
 async function TaskDetailContent({
@@ -12,16 +10,6 @@ async function TaskDetailContent({
   const session = await requireConsoleOrg();
   const resolvedParams = await params;
   const taskId = resolvedParams.id || "018f6c38-8921-7000-8000-000000000001";
-
-  if (isClerkPublishableKeyConfigured() && !session.isPlaceholderBypass) {
-    return (
-      <ClerkTaskDetail
-        taskId={taskId}
-        initialOrgId={session.orgId}
-        isAdmin={session.isAdmin}
-      />
-    );
-  }
 
   return (
     <TaskDetailClient

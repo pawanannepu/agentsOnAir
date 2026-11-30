@@ -20,7 +20,7 @@ class TaskRepository(Protocol):
         trigger_metadata: dict | None = None,
         base_branch: str = "main",
         branch_name: str | None = None,
-        created_by_clerk_user_id: str | None = None,
+        created_by_user_id: uuid.UUID | None = None,
     ) -> Task:
         """Create a new task scoped to an organization and repository."""
         ...
@@ -43,6 +43,18 @@ class TaskRepository(Protocol):
         self, org_id: uuid.UUID, repo_id: uuid.UUID, page: int = 1, page_size: int = 20
     ) -> tuple[list[Task], int]:
         """List active tasks for a repository with pagination."""
+        ...
+
+    async def list_by_org(
+        self,
+        org_id: uuid.UUID,
+        *,
+        statuses: list[str] | None = None,
+        search: str | None = None,
+        page: int = 1,
+        page_size: int = 20,
+    ) -> tuple[list[Task], int]:
+        """List active tasks for an organization with optional filters."""
         ...
 
     async def update_status(

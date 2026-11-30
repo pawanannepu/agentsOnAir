@@ -1,3 +1,4 @@
+import { getClientAccessToken } from "@/lib/auth-client";
 import {
   dispatchOrgForbiddenEvent,
   extractOrgForbiddenDetail,
@@ -178,13 +179,14 @@ export function getAgentApiBaseUrl(): string {
 }
 
 export async function resolveClientAuthToken(
-  getToken?: () => Promise<string | null>
+  getToken?: () => Promise<string | null>,
+  force = false
 ): Promise<string | null> {
   if (getToken) {
     return await getToken();
   }
-  if (typeof window !== "undefined" && window.Clerk?.session?.getToken) {
-    return await window.Clerk.session.getToken();
+  if (typeof window !== "undefined") {
+    return await getClientAccessToken({ force });
   }
   return null;
 }
@@ -195,26 +197,48 @@ export async function agentFetchJson<T>(
     method?: string;
     body?: unknown;
     token?: string | null;
+    getToken?: () => Promise<string | null>;
+    apiBaseUrl?: string;
   } = {}
 ): Promise<
   | { ok: true; status: number; data: T }
   | { ok: false; status: number; message: string }
 > {
-  const baseUrl = getAgentApiBaseUrl();
-  const headers: Record<string, string> = {};
-  if (options.token) {
-    headers.Authorization = `Bearer ${options.token}`;
-  }
-  if (options.body !== undefined) {
-    headers["Content-Type"] = "application/json";
-  }
+  const baseUrl = (options.apiBaseUrl || getAgentApiBaseUrl()).replace(
+    /\/+$/,
+    ""
+  );
+  const execute = async (bearerToken: string | null) => {
+    const headers: Record<string, string> = {};
+    if (bearerToken) {
+      headers.Authorization = `Bearer ${bearerToken}`;
+    }
+    if (options.body !== undefined) {
+      headers["Content-Type"] = "application/json";
+    }
+    return await fetch(`${baseUrl}${path}`, {
+      ...(options.method ? { method: options.method } : {}),
+      credentials: "include",
+      headers,
+      body:
+        options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+  };
 
-  const res = await fetch(`${baseUrl}${path}`, {
-    method: options.method ?? "GET",
-    credentials: "include",
-    headers,
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
+  let tokenToUse =
+    options.token !== undefined
+      ? options.token
+      : await resolveClientAuthToken(options.getToken, false);
+
+  let res = await execute(tokenToUse);
+
+  if (res.status === 401 && options.token === undefined) {
+    const refreshedToken = await resolveClientAuthToken(options.getToken, true);
+    if (refreshedToken && refreshedToken !== tokenToUse) {
+      tokenToUse = refreshedToken;
+      res = await execute(tokenToUse);
+    }
+  }
 
   if (res.status === 204) {
     return { ok: true, status: 204, data: undefined as T };
