@@ -135,6 +135,15 @@ async def resolve_org_model_config(
     )
 
 
+async def resolve_provider_api_key(
+    cred_repo: CredentialRepository,
+    org: Organization,
+    provider: AIProvider,
+) -> str | None:
+    """Resolve stored encrypted API key or env fallback for a provider."""
+    return await _retrieve_key_or_env(cred_repo, org, provider)
+
+
 async def _retrieve_key_or_env(
     cred_repo: CredentialRepository,
     org: Organization,
@@ -173,7 +182,7 @@ async def build_provider_statuses(
                     if cred_meta and cred_meta.updated_at
                     else None
                 ),
-                default_model=DEFAULT_MODELS_BY_PROVIDER[provider],
+                default_model="",
             )
         )
 
@@ -193,7 +202,7 @@ async def build_provider_statuses(
     active_model = (
         str(raw_model).strip()
         if isinstance(raw_model, str) and raw_model.strip()
-        else DEFAULT_MODELS_BY_PROVIDER[active_provider]
+        else ""
     )
 
     return active_provider, active_model, statuses

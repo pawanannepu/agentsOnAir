@@ -163,7 +163,7 @@ export function TaskDetailClient({
 
     const loadTask = async () => {
       try {
-        const taskRes = await agentFetchJson<{
+        let taskRes = await agentFetchJson<{
           title?: string;
           repo_full_name?: string;
           branch_name?: string;
@@ -191,6 +191,14 @@ export function TaskDetailClient({
           token: authToken,
           getToken,
         });
+        if (!taskRes.ok && taskRes.status >= 500 && active) {
+          await new Promise((resolve) => setTimeout(resolve, 400));
+          if (!active) return;
+          taskRes = await agentFetchJson(`/api/v1/tasks/${taskId}`, {
+            token: authToken,
+            getToken,
+          });
+        }
         if (!taskRes.ok || !active) {
           return;
         }

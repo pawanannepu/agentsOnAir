@@ -66,6 +66,7 @@ class Settings(BaseSettings):
     # GitHub integration
     GITHUB_APP_ID: str | None = None
     GITHUB_APP_PRIVATE_KEY: str | None = None
+    GITHUB_TOKEN: str | None = None
     GITHUB_WEBHOOK_SECRET: str = "dev_webhook_secret"
 
     # Sandbox & Runner

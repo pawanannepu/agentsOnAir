@@ -41,11 +41,11 @@ from app.application.schemas.review_rules import (
 )
 from app.application.services.auth_service import AuthService, org_to_summary
 from app.application.services.model_provider_resolver import (
-    DEFAULT_MODELS_BY_PROVIDER,
     LLM_CREDENTIAL_TYPE,
     AIProvider,
     build_provider_statuses,
     credential_name_for_provider,
+    resolve_provider_api_key,
 )
 from app.application.services.usage_tracker import UsageTracker
 from app.application.use_cases.review_rules import ReviewRulesUseCase
@@ -54,6 +54,7 @@ from app.domain.entities.organization import Organization
 from app.domain.exceptions import (
     AuthorizationError,
     ConflictError,
+    ExternalServiceError,
     NotFoundError,
     ValidationError,
 )
@@ -82,6 +83,7 @@ from app.infrastructure.db.repositories.usage_repository import (
 )
 from app.infrastructure.db.repositories.user_repository import SqlAlchemyUserRepository
 from app.infrastructure.db.session import get_db
+from app.infrastructure.llm.client import LLMChatClient
 
 router = APIRouter()
 
@@ -102,6 +104,8 @@ class UpdateOrganizationSettingsRequest(BaseModel):
     large_diff_lines_threshold: int | None = Field(default=None, ge=1)
     llm_provider: AIProvider | None = None
     llm_model: str | None = Field(default=None, min_length=1, max_length=120)
+    llm_budget_usd: float | None = Field(default=None, ge=0)
+    clear_llm_budget: bool | None = None
 
 
 class ProviderKeyStatusResponse(BaseModel):
@@ -111,19 +115,48 @@ class ProviderKeyStatusResponse(BaseModel):
     has_env_fallback: bool
     key_version: int | None = None
     updated_at: str | None = None
-    default_model: str
+    default_model: str = ""
 
 
 class ModelProvidersStatusResponse(BaseModel):
     active_provider: AIProvider
     active_model: str
+    active_budget_usd: float | None = None
     providers: list[ProviderKeyStatusResponse]
+
+
+class ProviderModelOption(BaseModel):
+    id: str
+    name: str
+    is_free: bool = False
+    input_cost_per_million_usd: float | None = None
+    output_cost_per_million_usd: float | None = None
+
+
+class ProviderModelsResponse(BaseModel):
+    provider: AIProvider
+    models: list[ProviderModelOption]
+    total_models: int = 0
+    detected_budget_usd: float | None = None
+    applied_budget_usd: float | None = None
+    is_free_tier: bool = False
 
 
 class UpsertProviderKeyRequest(BaseModel):
     api_key: str = Field(..., min_length=8, max_length=512)
     model: str | None = Field(default=None, min_length=1, max_length=120)
     set_active: bool = True
+
+
+class GitHubTokenStatusResponse(BaseModel):
+    configured: bool
+    has_env_fallback: bool
+    key_version: int | None = None
+    updated_at: str | None = None
+
+
+class UpsertGitHubTokenRequest(BaseModel):
+    token: str = Field(..., min_length=8, max_length=512)
 
 
 class OrganizationSettingsResponse(BaseModel):
@@ -629,12 +662,13 @@ async def update_organization_settings(
     """Update workspace and guardrail settings (org:admin only)."""
     caller, org = auth_ctx
     updates = payload.model_dump(exclude_none=True)
-    if (
+    should_clear_budget = bool(updates.pop("clear_llm_budget", False))
+    clear_model_selection = (
         "llm_provider" in updates
         and "llm_model" not in updates
         and payload.llm_provider is not None
-    ):
-        updates["llm_model"] = DEFAULT_MODELS_BY_PROVIDER[payload.llm_provider]
+        and payload.llm_provider != org.settings.get("llm_provider")
+    )
     if "llm_model" in updates and isinstance(updates["llm_model"], str):
         cleaned_model = updates["llm_model"].strip()
         if not cleaned_model:
@@ -643,6 +677,10 @@ async def update_organization_settings(
             )
         updates["llm_model"] = cleaned_model
     merged_settings: dict[str, Any] = {**org.settings, **updates}
+    if should_clear_budget:
+        merged_settings.pop("llm_budget_usd", None)
+    if clear_model_selection:
+        merged_settings.pop("llm_model", None)
 
     policy_keys = set(GuardrailPolicy.model_fields.keys())
     policy_input = {k: v for k, v in merged_settings.items() if k in policy_keys}
@@ -683,9 +721,16 @@ async def _serialize_provider_statuses(
     active_provider, active_model, statuses = await build_provider_statuses(
         cred_repo, org
     )
+    raw_budget = org.settings.get("llm_budget_usd")
+    active_budget: float | None = (
+        float(raw_budget)
+        if isinstance(raw_budget, int | float) and not isinstance(raw_budget, bool)
+        else None
+    )
     return ModelProvidersStatusResponse(
         active_provider=active_provider,
         active_model=active_model,
+        active_budget_usd=active_budget,
         providers=[
             ProviderKeyStatusResponse(
                 provider=s.provider,
@@ -711,6 +756,65 @@ async def get_organization_model_providers(
     """List AI model provider key configuration status for the org (org:admin only)."""
     _caller, org = auth_ctx
     return await _serialize_provider_statuses(db, org)
+
+
+@router.get(
+    "/model-providers/{provider}/models",
+    response_model=ProviderModelsResponse,
+)
+async def list_organization_provider_models(
+    provider: AIProvider,
+    auth_ctx: Annotated[
+        tuple[AuthUserContext, Organization], Depends(require_org_admin)
+    ],
+    db: Annotated[AsyncSession, Depends(get_db)],
+    budget_usd: float | None = Query(default=None, ge=0),
+):
+    """Fetch live available models filtered by key/workspace budget."""
+    _caller, org = auth_ctx
+    cred_repo = SqlAlchemyCredentialRepository(db)
+    api_key = await resolve_provider_api_key(cred_repo, org, provider)
+    if not api_key:
+        raise HTTPException(
+            status_code=404,
+            detail=f"No API key configured for provider '{provider}'.",
+        )
+    saved_budget = org.settings.get("llm_budget_usd")
+    effective_budget: float | None = (
+        budget_usd
+        if budget_usd is not None
+        else (
+            float(saved_budget)
+            if isinstance(saved_budget, int | float)
+            and not isinstance(saved_budget, bool)
+            else None
+        )
+    )
+    try:
+        catalog = await LLMChatClient().list_models_catalog(
+            provider=provider,
+            api_key=api_key,
+            budget_usd=effective_budget,
+        )
+    except ExternalServiceError as exc:
+        raise HTTPException(status_code=502, detail=exc.message) from exc
+    return ProviderModelsResponse(
+        provider=provider,
+        models=[
+            ProviderModelOption(
+                id=str(m["id"]),
+                name=str(m["name"]),
+                is_free=bool(m.get("is_free", False)),
+                input_cost_per_million_usd=m.get("input_cost_per_million_usd"),
+                output_cost_per_million_usd=m.get("output_cost_per_million_usd"),
+            )
+            for m in catalog["models"]
+        ],
+        total_models=int(catalog.get("total_models", 0)),
+        detected_budget_usd=catalog.get("detected_budget_usd"),
+        applied_budget_usd=catalog.get("applied_budget_usd"),
+        is_free_tier=bool(catalog.get("is_free_tier", False)),
+    )
 
 
 @router.put("/model-providers/{provider}", response_model=ModelProvidersStatusResponse)
@@ -742,16 +846,14 @@ async def upsert_organization_model_provider(
 
     updated_org = org
     if payload.set_active or not org.settings.get("llm_provider"):
-        chosen_model = (
-            payload.model.strip()
-            if payload.model and payload.model.strip()
-            else DEFAULT_MODELS_BY_PROVIDER[provider]
-        )
-        merged_settings = {
+        merged_settings: dict[str, Any] = {
             **org.settings,
             "llm_provider": provider,
-            "llm_model": chosen_model,
         }
+        if payload.model and payload.model.strip():
+            merged_settings["llm_model"] = payload.model.strip()
+        elif org.settings.get("llm_provider") != provider:
+            merged_settings.pop("llm_model", None)
         updated_org = await SqlAlchemyOrganizationRepository(db).update_settings(
             org.id, merged_settings
         )
@@ -821,7 +923,7 @@ async def delete_organization_model_provider(
         new_settings = dict(org.settings)
         if next_provider is not None:
             new_settings["llm_provider"] = next_provider
-            new_settings["llm_model"] = DEFAULT_MODELS_BY_PROVIDER[next_provider]
+            new_settings.pop("llm_model", None)
         else:
             new_settings.pop("llm_provider", None)
             new_settings.pop("llm_model", None)
@@ -841,6 +943,111 @@ async def delete_organization_model_provider(
     )
     await db.commit()
     return await _serialize_provider_statuses(db, updated_org)
+
+
+async def _serialize_github_token_status(
+    db: AsyncSession, org: Organization
+) -> GitHubTokenStatusResponse:
+    from app.core.config import settings
+
+    creds = await SqlAlchemyCredentialRepository(db).list_by_org(org.id)
+    match = next(
+        (c for c in creds if c.repo_id is None and c.name == "github_pat"), None
+    )
+    return GitHubTokenStatusResponse(
+        configured=match is not None,
+        has_env_fallback=bool(
+            (settings.GITHUB_TOKEN or "").strip()
+            or (settings.GITHUB_APP_ID and settings.GITHUB_APP_PRIVATE_KEY)
+        ),
+        key_version=match.key_version if match else None,
+        updated_at=(
+            match.updated_at.isoformat() if match and match.updated_at else None
+        ),
+    )
+
+
+@router.get("/github-token", response_model=GitHubTokenStatusResponse)
+async def get_organization_github_token_status(
+    auth_ctx: Annotated[
+        tuple[AuthUserContext, Organization], Depends(require_org_admin)
+    ],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Return non-sensitive GitHub PAT status for the org (org:admin only)."""
+    _caller, org = auth_ctx
+    return await _serialize_github_token_status(db, org)
+
+
+@router.put("/github-token", response_model=GitHubTokenStatusResponse)
+async def upsert_organization_github_token(
+    payload: UpsertGitHubTokenRequest,
+    request: Request,
+    auth_ctx: Annotated[
+        tuple[AuthUserContext, Organization], Depends(require_org_admin)
+    ],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Encrypt and store an organization GitHub PAT for cloning/PR creation."""
+    caller, org = auth_ctx
+    cleaned = payload.token.strip()
+    if len(cleaned) < 8 or any(ch.isspace() for ch in cleaned):
+        raise HTTPException(
+            status_code=422,
+            detail="GitHub token must be at least 8 non-whitespace characters.",
+        )
+
+    cred_repo = SqlAlchemyCredentialRepository(db)
+    meta = await cred_repo.store_secret(
+        org_id=org.id,
+        name="github_pat",
+        credential_type="github_token",
+        plaintext=cleaned,
+    )
+    await SqlAlchemyAuditLogRepository(db).record_event(
+        org_id=org.id,
+        actor_type="user",
+        actor_id=caller.user_id_str,
+        action="github_pat.updated",
+        target_type="credential",
+        target_id=meta.id,
+        payload_after={"key_version": meta.key_version},
+        ip_address=_client_ip(request),
+    )
+    await db.commit()
+    return await _serialize_github_token_status(db, org)
+
+
+@router.delete("/github-token", response_model=GitHubTokenStatusResponse)
+async def delete_organization_github_token(
+    request: Request,
+    auth_ctx: Annotated[
+        tuple[AuthUserContext, Organization], Depends(require_org_admin)
+    ],
+    db: Annotated[AsyncSession, Depends(get_db)],
+):
+    """Revoke and delete the organization GitHub PAT."""
+    caller, org = auth_ctx
+    cred_repo = SqlAlchemyCredentialRepository(db)
+    creds = await cred_repo.list_by_org(org.id)
+    match = next(
+        (c for c in creds if c.repo_id is None and c.name == "github_pat"), None
+    )
+    if match is None:
+        raise HTTPException(status_code=404, detail="No GitHub token configured.")
+    await cred_repo.revoke_secret(org.id, match.id)
+    await SqlAlchemyAuditLogRepository(db).record_event(
+        org_id=org.id,
+        actor_type="user",
+        actor_id=caller.user_id_str,
+        action="github_pat.deleted",
+        target_type="credential",
+        target_id=match.id,
+        payload_before={"key_version": match.key_version},
+        ip_address=_client_ip(request),
+    )
+    await db.commit()
+    return await _serialize_github_token_status(db, org)
 
 
 def _to_rule_response(rule) -> ReviewRuleResponse:

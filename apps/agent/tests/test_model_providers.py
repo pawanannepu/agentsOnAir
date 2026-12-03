@@ -123,7 +123,7 @@ async def test_model_providers_crud_encryption_and_resolution(
     assert put_openai.status_code == 200
     openai_body = put_openai.json()
     assert openai_body["active_provider"] == "openai"
-    assert openai_body["active_model"] == "gpt-4o"
+    assert openai_body["active_model"] == ""
     assert openai_secret not in put_openai.text
 
     # Store Anthropic and OpenRouter keys too
@@ -145,7 +145,7 @@ async def test_model_providers_crud_encryption_and_resolution(
     assert put_or.status_code == 200
     or_body = put_or.json()
     assert or_body["active_provider"] == "openrouter"
-    assert or_body["active_model"] == "anthropic/claude-sonnet-4"
+    assert or_body["active_model"] == ""
     assert all(p["configured"] for p in or_body["providers"])
     assert openrouter_secret not in put_or.text
 
@@ -222,3 +222,90 @@ def test_openrouter_prefixed_model_pricing():
     prefixed = get_model_rate("anthropic/claude-sonnet-4")
     assert prefixed == direct
     assert get_model_rate("openai/gpt-4o") == get_model_rate("gpt-4o")
+
+
+@pytest.mark.asyncio
+async def test_list_organization_provider_models_live(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Verify /model-providers/{provider}/models fetches live models via key."""
+    monkeypatch.setattr(settings, "OPENROUTER_API_KEY", None)
+    admin_u, org, _am, s_admin = await create_test_user_and_org(
+        db_session,
+        org_name="Live Models Org",
+        org_slug=f"live-models-{uuid.uuid4().hex[:8]}",
+        role="org:admin",
+    )
+    await db_session.commit()
+    admin_hdrs = _auth_headers(
+        org.id, user_id=admin_u.id, session_id=s_admin.id, org_role="org:admin"
+    )
+
+    # Unconfigured provider -> 404
+    missing_res = await client.get(
+        "/api/v1/organizations/model-providers/openrouter/models",
+        headers=admin_hdrs,
+    )
+    assert missing_res.status_code == 404
+
+    secret_key = "sk-or-v1-live-models-999999"
+    save_res = await client.put(
+        "/api/v1/organizations/model-providers/openrouter",
+        headers=admin_hdrs,
+        json={"api_key": secret_key, "set_active": True},
+    )
+    assert save_res.status_code == 200
+
+    seen: list[tuple[str, str, float | None]] = []
+
+    async def fake_list_models_catalog(
+        _self, *, provider: str, api_key: str, budget_usd: float | None = None
+    ) -> dict:
+        seen.append((provider, api_key, budget_usd))
+        models = [
+            {
+                "id": "qwen/qwen3-coder:free",
+                "name": "Qwen 3 Coder",
+                "is_free": True,
+                "input_cost_per_million_usd": 0.0,
+                "output_cost_per_million_usd": 0.0,
+            },
+        ]
+        if budget_usd is None or budget_usd > 0:
+            models.append(
+                {
+                    "id": "google/gemini-2.5-pro",
+                    "name": "Gemini 2.5 Pro",
+                    "is_free": False,
+                    "input_cost_per_million_usd": 1.25,
+                    "output_cost_per_million_usd": 10.0,
+                }
+            )
+        return {
+            "models": models,
+            "total_models": 2,
+            "detected_budget_usd": 0.0 if budget_usd == 0 else None,
+            "applied_budget_usd": budget_usd,
+            "is_free_tier": budget_usd == 0,
+        }
+
+    from app.core.pricing import estimate_cost_cents
+    from app.infrastructure.llm.client import LLMChatClient
+
+    monkeypatch.setattr(LLMChatClient, "list_models_catalog", fake_list_models_catalog)
+
+    assert estimate_cost_cents("google/gemma-4-31b-it:free", 50000, 10000) == 0
+
+    models_res = await client.get(
+        "/api/v1/organizations/model-providers/openrouter/models?budget_usd=0",
+        headers=admin_hdrs,
+    )
+    assert models_res.status_code == 200
+    body = models_res.json()
+    assert body["provider"] == "openrouter"
+    assert body["total_models"] == 2
+    assert body["applied_budget_usd"] == 0.0
+    assert [m["id"] for m in body["models"]] == ["qwen/qwen3-coder:free"]
+    assert seen == [("openrouter", secret_key, 0.0)]

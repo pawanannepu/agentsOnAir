@@ -1,17 +1,21 @@
 """ARQ background worker functions for task resumption and interruption watchdogs."""
 
+import asyncio
 import gzip
 import logging
+import tempfile
 import uuid
 from datetime import UTC, datetime
 from typing import Any
 
 from arq.connections import RedisSettings
 from sqlalchemy import select, update
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.ports.event_streamer import EventStreamer
 from app.core.config import settings
+from app.infrastructure.db import session as db_session_module
 from app.infrastructure.db.models.sandbox_run import SandboxRunModel
 from app.infrastructure.db.models.task import TaskModel
 from app.infrastructure.db.models.task_approval import TaskApprovalModel
@@ -232,7 +236,12 @@ async def _build_autonomous_loop_use_case(
     org_repo = SqlAlchemyOrganizationRepository(db)
     org = await org_repo.get_by_id(org_id)
     sandbox_provider = get_sandbox_provider(org.settings.get("sandbox_provider"))
-    model_cfg = await resolve_org_model_config(SqlAlchemyCredentialRepository(db), org)
+    cred_repo = SqlAlchemyCredentialRepository(db)
+    model_cfg = await resolve_org_model_config(cred_repo, org)
+
+    from app.application.services.github_token_resolver import resolve_org_github_pat
+
+    pat_token = await resolve_org_github_pat(cred_repo, org.id)
 
     return RunAutonomousLoopUseCase(
         task_repo=SqlAlchemyTaskRepository(db),
@@ -245,6 +254,7 @@ async def _build_autonomous_loop_use_case(
         github_gateway=GitHubService(
             app_id=settings.GITHUB_APP_ID,
             private_key=settings.GITHUB_APP_PRIVATE_KEY,
+            pat_token=pat_token,
         ),
         forge_agent=ForgeCoderAgent(
             api_key=model_cfg.api_key,
@@ -266,6 +276,18 @@ async def _build_autonomous_loop_use_case(
     )
 
 
+def _is_transient_connection_error(exc: BaseException) -> bool:
+    if isinstance(exc, DBAPIError) and exc.connection_invalidated:
+        return True
+    msg = str(exc).lower()
+    return (
+        "connection is closed" in msg
+        or "connection was closed" in msg
+        or "cannot switch to state" in msg
+        or "connection reset by peer" in msg
+    )
+
+
 async def execute_task_job(
     ctx: dict[str, Any],
     org_id_str: str,
@@ -276,41 +298,68 @@ async def execute_task_job(
     task_id = uuid.UUID(task_id_str)
     streamer = get_event_streamer()
 
-    async with async_session_factory() as db:
-        try:
-            use_case = await _build_autonomous_loop_use_case(db, org_id)
-            completed = await use_case.execute(org_id=org_id, task_id=task_id)
-            await db.commit()
-            return {"task_id": str(completed.id), "status": completed.status}
-        except Exception as exc:
-            logger.exception("Task execution job failed for %s: %s", task_id, exc)
-            await db.rollback()
-            async with async_session_factory() as err_db:
-                now = datetime.now(UTC)
-                await err_db.execute(
-                    update(TaskModel)
-                    .where(
-                        TaskModel.id == task_id,
-                        TaskModel.org_id == org_id,
-                        TaskModel.deleted_at.is_(None),
+    last_exc: Exception | None = None
+    for attempt in range(2):
+        async with async_session_factory() as db:
+            built_use_case = False
+            try:
+                use_case = await _build_autonomous_loop_use_case(db, org_id)
+                built_use_case = True
+                completed = await use_case.execute(org_id=org_id, task_id=task_id)
+                await db.commit()
+                return {"task_id": str(completed.id), "status": completed.status}
+            except Exception as exc:
+                last_exc = exc
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
+                if (
+                    attempt == 0
+                    and not built_use_case
+                    and _is_transient_connection_error(exc)
+                ):
+                    logger.warning(
+                        "Transient DB connection closed before task %s started; "
+                        "disposing pool and retrying once: %s",
+                        task_id,
+                        exc,
                     )
-                    .values(status="failed", updated_at=now)
-                )
-                await err_db.commit()
-            await streamer.append_event(
-                task_id,
-                "task.log",
-                {
-                    "stream": "stderr",
-                    "chunk": f"[worker:error] Execution failed: {exc}\n",
-                },
+                    try:
+                        await db_session_module.engine.dispose()
+                    except Exception:
+                        pass
+                    continue
+                logger.exception("Task execution job failed for %s: %s", task_id, exc)
+                break
+
+    assert last_exc is not None
+    async with async_session_factory() as err_db:
+        now = datetime.now(UTC)
+        await err_db.execute(
+            update(TaskModel)
+            .where(
+                TaskModel.id == task_id,
+                TaskModel.org_id == org_id,
+                TaskModel.deleted_at.is_(None),
             )
-            await streamer.append_event(
-                task_id,
-                "task.status",
-                {"status": "failed", "failure_reason": str(exc)},
-            )
-            return {"task_id": str(task_id), "status": "failed"}
+            .values(status="failed", updated_at=now)
+        )
+        await err_db.commit()
+    await streamer.append_event(
+        task_id,
+        "task.log",
+        {
+            "stream": "stderr",
+            "chunk": f"[worker:error] Execution failed: {last_exc}\n",
+        },
+    )
+    await streamer.append_event(
+        task_id,
+        "task.status",
+        {"status": "failed", "failure_reason": str(last_exc)},
+    )
+    return {"task_id": str(task_id), "status": "failed"}
 
 
 async def resume_task_job(
@@ -338,8 +387,171 @@ async def resume_task_job(
         return {"task_id": str(resumed.id), "status": resumed.status}
 
 
+async def _run_git(cwd: str, *args: str) -> tuple[int, str]:
+    proc = await asyncio.create_subprocess_exec(
+        "git",
+        *args,
+        cwd=cwd,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.STDOUT,
+    )
+    stdout, _ = await proc.communicate()
+    return proc.returncode or 0, stdout.decode("utf-8", errors="replace")
+
+
+async def _checkout_pr_repo_for_review(
+    *,
+    repo_full_name: str,
+    pr_number: int,
+    head_commit_sha: str,
+    token: str,
+    target_dir: str,
+) -> bool:
+    """Shallow-checkout the PR head commit into target_dir for SymbolIndexer."""
+    if token and not token.startswith(("ghs_read_", "ghs_write_")):
+        clone_url = f"https://x-access-token:{token}@github.com/{repo_full_name}.git"
+    else:
+        clone_url = f"https://github.com/{repo_full_name}.git"
+
+    rc, _ = await _run_git(target_dir, "init")
+    if rc != 0:
+        return False
+    rc, _ = await _run_git(target_dir, "remote", "add", "origin", clone_url)
+    if rc != 0:
+        return False
+
+    ref_spec = f"refs/pull/{pr_number}/head"
+    rc, _ = await _run_git(target_dir, "fetch", "--depth", "1", "origin", ref_spec)
+    if rc != 0 and head_commit_sha:
+        rc, _ = await _run_git(
+            target_dir, "fetch", "--depth", "1", "origin", head_commit_sha
+        )
+    if rc != 0:
+        return False
+
+    rc, _ = await _run_git(target_dir, "checkout", "--detach", "FETCH_HEAD")
+    return rc == 0
+
+
+async def execute_pr_review_job(
+    ctx: dict[str, Any],
+    org_id_str: str,
+    review_id_str: str,
+) -> dict[str, str]:
+    """ARQ background job running a full-repository-context PR review."""
+    from app.application.services.github_token_resolver import resolve_org_github_pat
+    from app.application.use_cases.run_pr_review import RunPRReviewUseCase
+    from app.infrastructure.db.repositories.credential_repository import (
+        SqlAlchemyCredentialRepository,
+    )
+    from app.infrastructure.db.repositories.organization_repository import (
+        SqlAlchemyOrganizationRepository,
+    )
+    from app.infrastructure.db.repositories.pr_review_repository import (
+        SqlAlchemyPRReviewRepository,
+    )
+    from app.infrastructure.db.repositories.repository_repository import (
+        SqlAlchemyRepositoryRepository,
+    )
+    from app.infrastructure.db.repositories.usage_repository import (
+        SqlAlchemyUsageRepository,
+    )
+    from app.infrastructure.github.github_service import GitHubService
+
+    org_id = uuid.UUID(org_id_str)
+    review_id = uuid.UUID(review_id_str)
+
+    last_exc: Exception | None = None
+    for attempt in range(2):
+        async with async_session_factory() as db:
+            loaded = False
+            try:
+                cred_repo = SqlAlchemyCredentialRepository(db)
+                pat_token = await resolve_org_github_pat(cred_repo, org_id)
+                github_service = GitHubService(
+                    app_id=settings.GITHUB_APP_ID,
+                    private_key=settings.GITHUB_APP_PRIVATE_KEY,
+                    pat_token=pat_token,
+                )
+                pr_review_repo = SqlAlchemyPRReviewRepository(db)
+                repo_repo = SqlAlchemyRepositoryRepository(db)
+                review = await pr_review_repo.get_by_id(org_id, review_id)
+                repo = await repo_repo.get_by_id(org_id, review.repo_id)
+                loaded = True
+
+                use_case = RunPRReviewUseCase(
+                    pr_review_repo=pr_review_repo,
+                    repository_repo=repo_repo,
+                    github_gateway=github_service,
+                    audit_log_repo=SqlAlchemyAuditLogRepository(db),
+                    organization_repo=SqlAlchemyOrganizationRepository(db),
+                    usage_repo=SqlAlchemyUsageRepository(),
+                    credential_repo=cred_repo,
+                )
+
+                read_token = await github_service.get_installation_token(
+                    repo.github_installation_id, write_access=False
+                )
+                with tempfile.TemporaryDirectory(prefix="aoa-pr-review-") as tmpdir:
+                    checked_out = await _checkout_pr_repo_for_review(
+                        repo_full_name=repo.full_name,
+                        pr_number=review.pr_number,
+                        head_commit_sha=review.head_commit_sha,
+                        token=read_token,
+                        target_dir=tmpdir,
+                    )
+                    if not checked_out:
+                        logger.warning(
+                            "PR review %s could not checkout %s#%s; "
+                            "indexing empty workspace",
+                            review_id,
+                            repo.full_name,
+                            review.pr_number,
+                        )
+                    completed = await use_case.execute(
+                        org_id=org_id,
+                        review_id=review_id,
+                        repo_dir=tmpdir,
+                    )
+                await db.commit()
+                return {"review_id": str(completed.id), "status": completed.status}
+            except Exception as exc:
+                last_exc = exc
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
+                if attempt == 0 and not loaded and _is_transient_connection_error(exc):
+                    try:
+                        await db_session_module.engine.dispose()
+                    except Exception:
+                        pass
+                    continue
+                logger.exception("PR review job failed for %s: %s", review_id, exc)
+                break
+
+    assert last_exc is not None
+    async with async_session_factory() as err_db:
+        try:
+            pr_repo = SqlAlchemyPRReviewRepository(err_db)
+            await pr_repo.update_status(
+                review_id=review_id,
+                status="failed",
+                error_message=str(last_exc),
+            )
+            await err_db.commit()
+        except Exception:
+            await err_db.rollback()
+    return {"review_id": str(review_id), "status": "failed"}
+
+
 class WorkerSettings:
     """ARQ worker configuration for agentsOnAir background execution."""
 
-    functions = [execute_task_job, resume_task_job, interruption_timeout_watchdog]
+    functions = [
+        execute_task_job,
+        resume_task_job,
+        execute_pr_review_job,
+        interruption_timeout_watchdog,
+    ]
     redis_settings = RedisSettings.from_dsn(settings.REDIS_URL)

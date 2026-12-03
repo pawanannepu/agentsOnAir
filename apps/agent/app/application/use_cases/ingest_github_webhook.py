@@ -36,6 +36,7 @@ class WebhookIngestResult:
     task_id: str | None = None
     review_id: str | None = None
     reason: str | None = None
+    org_id: str | None = None
 
 
 class IngestGitHubWebhookUseCase:
@@ -189,6 +190,7 @@ class IngestGitHubWebhookUseCase:
                 return WebhookIngestResult(
                     status="queued",
                     review_id=str(review.id),
+                    org_id=str(repo.org_id),
                 )
 
             return WebhookIngestResult(status="queued")
@@ -282,6 +284,7 @@ class IngestGitHubWebhookUseCase:
                     return WebhookIngestResult(
                         status="queued",
                         review_id=str(review.id),
+                        org_id=str(repo.org_id),
                     )
 
                 return WebhookIngestResult(status="queued")
@@ -398,6 +401,7 @@ class IngestGitHubWebhookUseCase:
         return WebhookIngestResult(
             status="queued",
             task_id=str(task.id),
+            org_id=str(repo.org_id),
         )
 
     @staticmethod

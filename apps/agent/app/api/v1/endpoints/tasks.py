@@ -295,6 +295,7 @@ async def create_task(
         title=payload.title,
         description=payload.description,
         trigger_type="manual_console",
+        trigger_metadata={"clone_with_read_token": True},
         base_branch=payload.base_branch,
         created_by_user_id=caller.user_id,
     )

@@ -92,6 +92,10 @@ class SandboxWorkspace:
         if self.event_streamer:
             await self.event_streamer.stream_event(self.channel, event_type, data)
 
+    async def emit_log(self, chunk: str, stream: str = "stdout") -> None:
+        """Append a terminal log chunk to the task stream."""
+        await self._emit_log(chunk, stream=stream)
+
     async def _emit_log(self, chunk: str, stream: str = "stdout") -> None:
         if self.event_streamer and chunk:
             await self.event_streamer.append_event(

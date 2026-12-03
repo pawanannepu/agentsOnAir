@@ -23,6 +23,14 @@ DEFAULT_MODEL_RATES: dict[str, ModelRate] = {
         input_cents_per_million=300,
         output_cents_per_million=1500,
     ),
+    "claude-opus-4": ModelRate(
+        input_cents_per_million=1500,
+        output_cents_per_million=7500,
+    ),
+    "claude-haiku-4": ModelRate(
+        input_cents_per_million=100,
+        output_cents_per_million=500,
+    ),
     "claude-3-7-sonnet": ModelRate(
         input_cents_per_million=300,
         output_cents_per_million=1500,
@@ -39,13 +47,29 @@ DEFAULT_MODEL_RATES: dict[str, ModelRate] = {
         input_cents_per_million=1500,
         output_cents_per_million=7500,
     ),
-    "gpt-4o": ModelRate(
-        input_cents_per_million=250,
-        output_cents_per_million=1000,
+    "gpt-4.1-nano": ModelRate(
+        input_cents_per_million=10,
+        output_cents_per_million=40,
+    ),
+    "gpt-4.1-mini": ModelRate(
+        input_cents_per_million=40,
+        output_cents_per_million=160,
+    ),
+    "gpt-4.1": ModelRate(
+        input_cents_per_million=200,
+        output_cents_per_million=800,
     ),
     "gpt-4o-mini": ModelRate(
         input_cents_per_million=15,
         output_cents_per_million=60,
+    ),
+    "gpt-4o": ModelRate(
+        input_cents_per_million=250,
+        output_cents_per_million=1000,
+    ),
+    "o4-mini": ModelRate(
+        input_cents_per_million=110,
+        output_cents_per_million=440,
     ),
     "o3-mini": ModelRate(
         input_cents_per_million=110,
@@ -95,6 +119,9 @@ def _load_overrides() -> dict[str, ModelRate]:
 def get_model_rate(model: str) -> ModelRate:
     """Resolve model pricing rate, applying environment overrides then prefix match."""
     normalized = model.strip().lower()
+    if normalized.endswith(":free") or normalized == "openrouter/free":
+        return ModelRate(input_cents_per_million=0, output_cents_per_million=0)
+
     candidates = [normalized]
     if "/" in normalized:
         candidates.append(normalized.split("/", 1)[1])
@@ -129,6 +156,8 @@ def estimate_cost_cents(
         return 0
 
     rate = get_model_rate(model)
+    if rate.input_cents_per_million == 0 and rate.output_cents_per_million == 0:
+        return 0
     raw_cents = (
         safe_prompt * rate.input_cents_per_million
         + safe_completion * rate.output_cents_per_million

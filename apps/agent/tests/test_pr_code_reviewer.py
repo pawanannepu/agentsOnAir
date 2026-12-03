@@ -1354,3 +1354,130 @@ async def test_reviews_api_endpoints_integration(
             assert res_404.status_code == 404
         finally:
             settings.AUTH_JWT_PUBLIC_KEY = old_key
+
+
+@pytest.mark.asyncio
+async def test_review_publisher_self_pr_falls_back_to_comment_with_inline():
+    """Self-PR 422 downgrades to COMMENT while preserving inline comments."""
+    diff_text = (
+        "diff --git a/src/service.py b/src/service.py\n"
+        "index 0000000..1111111 100644\n"
+        "--- a/src/service.py\n"
+        "+++ b/src/service.py\n"
+        "@@ -10,5 +10,6 @@\n"
+        " def handle():\n"
+        "+    x = 1\n"
+        "     return x\n"
+    )
+
+    submitted_events: list[tuple[str, int]] = []
+
+    class SelfReviewGitHubService(GitHubGateway):
+        async def get_installation_token(
+            self, installation_id: int, write_access: bool = False
+        ) -> str:
+            return "tok"
+
+        async def push_branch(
+            self,
+            repo_full_name: str,
+            branch_name: str,
+            commit_message: str,
+            token: str,
+            diff_text: str | None = None,
+            protected_branches=None,
+            force: bool = False,
+        ) -> str:
+            return "sha"
+
+        async def create_pull_request(
+            self,
+            repo_full_name: str,
+            base_branch: str,
+            head_branch: str,
+            title: str,
+            body: str,
+            token: str,
+            protected_branches=None,
+        ) -> dict[str, str | int]:
+            return {"pr_url": "", "pr_number": 1}
+
+        async def get_pull_request(
+            self, repo_full_name: str, pr_number: int, token: str
+        ) -> dict:
+            return {}
+
+        async def get_pull_request_diff(
+            self, repo_full_name: str, pr_number: int, token: str
+        ) -> str:
+            return diff_text
+
+        async def submit_review(
+            self,
+            repo_full_name: str,
+            pr_number: int,
+            commit_sha: str,
+            body: str,
+            event: str,
+            comments: list[dict],
+            token: str,
+        ) -> dict:
+            submitted_events.append((event, len(comments)))
+            if event == "REQUEST_CHANGES":
+                raise RuntimeError(
+                    "GitHub API returned 422: Can not request changes on your "
+                    "own pull request"
+                )
+            return {"id": 555}
+
+        async def list_review_comments(
+            self,
+            repo_full_name: str,
+            pr_number: int,
+            github_review_id: int,
+            token: str,
+        ) -> list[dict]:
+            return []
+
+    publisher = GitHubReviewPublisher(SelfReviewGitHubService())
+    res = await publisher.publish(
+        repo_full_name="pawanannepu/Webly-App",
+        pr_number=1,
+        head_commit_sha="sha1",
+        verdict="changes_requested",
+        summary="Found 1 issue",
+        findings=[
+            {
+                "file_path": "src/service.py",
+                "line_number": 11,
+                "severity": "major",
+                "category": "bug",
+                "title": "Unused variable",
+                "message": "Return directly",
+                "suggested_patch": None,
+            }
+        ],
+        diff_text=diff_text,
+        token="tok",
+    )
+
+    assert res.github_review_id == 555
+    assert res.fallback_applied is False
+    assert res.inline_comments_count == 1
+    assert submitted_events == [("REQUEST_CHANGES", 1), ("COMMENT", 1)]
+
+
+@pytest.mark.asyncio
+async def test_arq_queue_enqueue_pr_review_records_job():
+    """ArqTaskQueue.enqueue_pr_review records execute_pr_review_job."""
+    from app.infrastructure.queue.arq_queue import ArqTaskQueue
+
+    queue = ArqTaskQueue(redis_url=None)
+    org_id = uuid.uuid4()
+    review_id = uuid.uuid4()
+    job_id = await queue.enqueue_pr_review(org_id, review_id)
+
+    assert job_id is not None
+    assert len(queue.scheduled_jobs) == 1
+    assert queue.scheduled_jobs[0].job_name == "execute_pr_review_job"
+    assert queue.scheduled_jobs[0].args == (str(org_id), str(review_id))

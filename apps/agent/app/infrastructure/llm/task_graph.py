@@ -1,6 +1,7 @@
 """LangGraph human in the loop execution state machine with Postgres persistence."""
 
 import base64
+import inspect
 from collections import defaultdict
 from collections.abc import Awaitable, Callable
 from typing import Any, TypedDict
@@ -389,17 +390,56 @@ def build_task_cycle_graph(
         write_token = await github_gateway.get_installation_token(
             installation_id, write_access=True
         )
+        is_stub_token = write_token.startswith("ghs_write_")
+        if is_stub_token and ctx.get("clone_with_read_token"):
+            await workspace.emit_log(
+                "\u001b[33m[publish:skipped]\u001b[0m No GitHub write token or "
+                "GitHub App configured; diff saved locally in task transcript.\n"
+            )
+            return {"published": False}
+
         commit_msg = (
             f"fix: {title}\n\nCo-authored-by: agentsonair[bot] <bot@agentsonair.dev>"
         )
+        push_kwargs: dict[str, Any] = {
+            "protected_branches": effective_policy.protected_branches,
+            "force": force_push,
+        }
+        sig = inspect.signature(github_gateway.push_branch)
+        if not is_stub_token and "changed_files" in sig.parameters:
+            status_res = await workspace.session.execute_command(
+                "git status --porcelain"
+            )
+            changed_files: dict[str, bytes] = {}
+            deleted_files: list[str] = []
+            for raw_line in (status_res.stdout or "").splitlines():
+                if len(raw_line) < 4:
+                    continue
+                xy = raw_line[:2]
+                rel_path = raw_line[3:].strip()
+                if " -> " in rel_path:
+                    old_p, new_p = rel_path.split(" -> ", 1)
+                    deleted_files.append(old_p.strip())
+                    rel_path = new_p.strip()
+                if "D" in xy:
+                    deleted_files.append(rel_path)
+                else:
+                    try:
+                        text = await workspace.session.read_file(rel_path)
+                        changed_files[rel_path] = text.encode("utf-8")
+                    except Exception:
+                        pass
+            push_kwargs["base_branch"] = base_branch
+            push_kwargs["changed_files"] = changed_files
+            push_kwargs["deleted_files"] = deleted_files
+
         commit_sha = await github_gateway.push_branch(
             repo_full_name,
             work_branch,
             commit_msg,
             write_token,
             diff_text,
-            protected_branches=effective_policy.protected_branches,
-            force=force_push,
+            **push_kwargs,
         )
         pr_title = f"fix: {title}"
         pr_body = (

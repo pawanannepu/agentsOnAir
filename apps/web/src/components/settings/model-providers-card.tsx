@@ -7,6 +7,8 @@ import {
   EyeOff,
   KeyRound,
   Loader2,
+  RefreshCw,
+  Search,
   Sparkles,
   Trash2,
 } from "lucide-react";
@@ -32,13 +34,53 @@ export interface ProviderStatusDto {
   has_env_fallback: boolean;
   key_version?: number | null;
   updated_at?: string | null;
-  default_model: string;
+  default_model?: string;
+}
+
+export interface LiveProviderModelDto {
+  id: string;
+  name: string;
+  is_free?: boolean;
+  input_cost_per_million_usd?: number | null;
+  output_cost_per_million_usd?: number | null;
+}
+
+export interface ProviderModelsResponseDto {
+  provider: AIProviderId;
+  models: LiveProviderModelDto[];
+  total_models?: number;
+  detected_budget_usd?: number | null;
+  applied_budget_usd?: number | null;
+  is_free_tier?: boolean;
 }
 
 export interface ModelProvidersStatusDto {
   active_provider: AIProviderId;
   active_model: string;
+  active_budget_usd?: number | null;
   providers: ProviderStatusDto[];
+}
+
+interface ProviderCatalogMeta {
+  totalModels: number;
+  detectedBudgetUsd: number | null;
+  appliedBudgetUsd: number | null;
+  isFreeTier: boolean;
+}
+
+function formatModelCostLabel(model: LiveProviderModelDto): string {
+  const base =
+    model.name !== model.id ? `${model.name} (${model.id})` : model.id;
+  if (model.is_free) {
+    return `${base} — Free ($0)`;
+  }
+  if (
+    typeof model.input_cost_per_million_usd === "number" &&
+    typeof model.output_cost_per_million_usd === "number"
+  ) {
+    return `${base} — $${model.input_cost_per_million_usd.toFixed(2)} / $${model.output_cost_per_million_usd.toFixed(2)} per 1M`;
+  }
+  return base;
 }
 
 export interface ModelProvidersCardProps {
@@ -52,39 +94,24 @@ const PROVIDER_META: Record<
     label: string;
     placeholder: string;
     description: string;
-    defaultModel: string;
-    suggestedModels: string[];
   }
 > = {
   openai: {
     label: "OpenAI",
     placeholder: "sk-proj-...",
-    description: "GPT-4o, o3-mini, and OpenAI reasoning models.",
-    defaultModel: "gpt-4o",
-    suggestedModels: ["gpt-4o", "gpt-4o-mini", "o3-mini"],
+    description: "Fetches real-time OpenAI models accessible to your API key.",
   },
   anthropic: {
     label: "Anthropic",
     placeholder: "sk-ant-...",
-    description: "Claude Sonnet 4, Claude 3.7 Sonnet, and Claude Haiku.",
-    defaultModel: "claude-sonnet-4",
-    suggestedModels: [
-      "claude-sonnet-4",
-      "claude-3-7-sonnet",
-      "claude-3-5-haiku",
-    ],
+    description:
+      "Fetches real-time Anthropic Claude models accessible to your API key.",
   },
   openrouter: {
     label: "OpenRouter",
     placeholder: "sk-or-v1-...",
     description:
-      "Unified gateway across Anthropic, OpenAI, Gemini, and open models.",
-    defaultModel: "anthropic/claude-sonnet-4",
-    suggestedModels: [
-      "anthropic/claude-sonnet-4",
-      "openai/gpt-4o",
-      "google/gemini-2.5-pro",
-    ],
+      "Fetches all real-time models available on your OpenRouter API key.",
   },
 };
 
@@ -94,21 +121,18 @@ const DEFAULT_PROVIDER_LIST: ProviderStatusDto[] = [
     label: "OpenAI",
     configured: false,
     has_env_fallback: false,
-    default_model: PROVIDER_META.openai.defaultModel,
   },
   {
     provider: "anthropic",
     label: "Anthropic",
     configured: false,
     has_env_fallback: false,
-    default_model: PROVIDER_META.anthropic.defaultModel,
   },
   {
     provider: "openrouter",
     label: "OpenRouter",
     configured: false,
     has_env_fallback: false,
-    default_model: PROVIDER_META.openrouter.defaultModel,
   },
 ];
 
@@ -121,10 +145,23 @@ export function ModelProvidersCard({
   );
   const [activeProvider, setActiveProvider] =
     React.useState<AIProviderId>("anthropic");
-  const [activeModel, setActiveModel] = React.useState<string>(
-    PROVIDER_META.anthropic.defaultModel
-  );
+  const [activeModel, setActiveModel] = React.useState<string>("");
   const [isLoading, setIsLoading] = React.useState(canPersistToApi);
+
+  const [liveModelsByProvider, setLiveModelsByProvider] = React.useState<
+    Partial<Record<AIProviderId, LiveProviderModelDto[]>>
+  >({});
+  const [catalogMetaByProvider, setCatalogMetaByProvider] = React.useState<
+    Partial<Record<AIProviderId, ProviderCatalogMeta>>
+  >({});
+  const [budgetInput, setBudgetInput] = React.useState<string>("");
+  const [isApplyingBudget, setIsApplyingBudget] = React.useState(false);
+  const [loadingModelsFor, setLoadingModelsFor] =
+    React.useState<AIProviderId | null>(null);
+  const [modelsErrorByProvider, setModelsErrorByProvider] = React.useState<
+    Partial<Record<AIProviderId, string>>
+  >({});
+  const [modelSearchQuery, setModelSearchQuery] = React.useState("");
 
   const [keyInputs, setKeyInputs] = React.useState<
     Record<AIProviderId, string>
@@ -157,13 +194,76 @@ export function ModelProvidersCard({
     }
   );
 
+  const fetchLiveModels = React.useCallback(
+    async (provider: AIProviderId, budgetOverride?: number | null) => {
+      if (!canPersistToApi) return;
+      setLoadingModelsFor(provider);
+      setModelsErrorByProvider((prev) => ({ ...prev, [provider]: undefined }));
+      try {
+        const query =
+          typeof budgetOverride === "number" && Number.isFinite(budgetOverride)
+            ? `?budget_usd=${encodeURIComponent(String(budgetOverride))}`
+            : "";
+        const res = await agentFetchJson<ProviderModelsResponseDto>(
+          `/api/v1/organizations/model-providers/${provider}/models${query}`,
+          { getToken }
+        );
+        if (!res.ok) {
+          setModelsErrorByProvider((prev) => ({
+            ...prev,
+            [provider]:
+              res.message ||
+              `Failed to fetch live models from ${PROVIDER_META[provider].label}.`,
+          }));
+          return;
+        }
+        const fetched = Array.isArray(res.data.models) ? res.data.models : [];
+        setLiveModelsByProvider((prev) => ({
+          ...prev,
+          [provider]: fetched,
+        }));
+        setCatalogMetaByProvider((prev) => ({
+          ...prev,
+          [provider]: {
+            totalModels:
+              typeof res.data.total_models === "number"
+                ? res.data.total_models
+                : fetched.length,
+            detectedBudgetUsd:
+              typeof res.data.detected_budget_usd === "number"
+                ? res.data.detected_budget_usd
+                : null,
+            appliedBudgetUsd:
+              typeof res.data.applied_budget_usd === "number"
+                ? res.data.applied_budget_usd
+                : null,
+            isFreeTier: Boolean(res.data.is_free_tier),
+          },
+        }));
+      } catch {
+        setModelsErrorByProvider((prev) => ({
+          ...prev,
+          [provider]: `Unable to reach ${PROVIDER_META[provider].label} models endpoint.`,
+        }));
+      } finally {
+        setLoadingModelsFor((curr) => (curr === provider ? null : curr));
+      }
+    },
+    [canPersistToApi, getToken]
+  );
+
   const applyServerStatus = React.useCallback(
     (data: Partial<ModelProvidersStatusDto>) => {
       if (data.active_provider && data.active_provider in PROVIDER_META) {
         setActiveProvider(data.active_provider);
       }
-      if (typeof data.active_model === "string" && data.active_model.trim()) {
-        setActiveModel(data.active_model);
+      if (typeof data.active_model === "string") {
+        setActiveModel(data.active_model.trim());
+      }
+      if (typeof data.active_budget_usd === "number") {
+        setBudgetInput(String(data.active_budget_usd));
+      } else if (data.active_budget_usd === null) {
+        setBudgetInput("");
       }
       if (Array.isArray(data.providers) && data.providers.length > 0) {
         setProviders(data.providers);
@@ -185,6 +285,20 @@ export function ModelProvidersCard({
         );
         if (res.ok && active) {
           applyServerStatus(res.data);
+          const resolvedActive = res.data.active_provider;
+          const activeStatus = res.data.providers?.find(
+            (p) => p.provider === resolvedActive
+          );
+          if (
+            resolvedActive &&
+            (activeStatus?.configured || activeStatus?.has_env_fallback)
+          ) {
+            const initialBudget =
+              typeof res.data.active_budget_usd === "number"
+                ? res.data.active_budget_usd
+                : null;
+            void fetchLiveModels(resolvedActive, initialBudget);
+          }
         }
       } catch {
         // Non-blocking initial load
@@ -197,7 +311,7 @@ export function ModelProvidersCard({
     return () => {
       active = false;
     };
-  }, [canPersistToApi, getToken, applyServerStatus]);
+  }, [canPersistToApi, getToken, applyServerStatus, fetchLiveModels]);
 
   const handleSaveKey = async (
     e: React.FormEvent<HTMLFormElement>,
@@ -223,7 +337,7 @@ export function ModelProvidersCard({
         )
       );
       setActiveProvider(provider);
-      setActiveModel(PROVIDER_META[provider].defaultModel);
+      setActiveModel("");
       setKeyInputs((prev) => ({ ...prev, [provider]: "" }));
       setKeyErrors((prev) => ({ ...prev, [provider]: undefined }));
       toast.success(`${PROVIDER_META[provider].label} API key saved.`);
@@ -253,9 +367,16 @@ export function ModelProvidersCard({
       applyServerStatus(res.data);
       setKeyInputs((prev) => ({ ...prev, [provider]: "" }));
       setRevealed((prev) => ({ ...prev, [provider]: false }));
+      setModelSearchQuery("");
+      setLiveModelsByProvider((prev) => ({ ...prev, [provider]: undefined }));
       toast.success(
         `${PROVIDER_META[provider].label} API key encrypted and saved.`
       );
+      const parsedBudget =
+        budgetInput.trim() !== "" && !Number.isNaN(Number(budgetInput))
+          ? Number(budgetInput)
+          : null;
+      void fetchLiveModels(provider, parsedBudget);
     } catch {
       toast.error("Unable to reach agent engine to save API key.");
     } finally {
@@ -267,30 +388,33 @@ export function ModelProvidersCard({
     provider: AIProviderId,
     nextModel?: string
   ) => {
-    const chosenModel =
-      (nextModel ?? PROVIDER_META[provider].defaultModel).trim() ||
-      PROVIDER_META[provider].defaultModel;
+    const cleanedModel = (nextModel ?? "").trim();
 
     if (!canPersistToApi) {
       setActiveProvider(provider);
-      setActiveModel(chosenModel);
+      setActiveModel(cleanedModel);
       toast.success(
-        `Switched active provider to ${PROVIDER_META[provider].label}.`
+        cleanedModel
+          ? `Active model set to ${PROVIDER_META[provider].label} (${cleanedModel}).`
+          : `Switched active provider to ${PROVIDER_META[provider].label}.`
       );
       return;
     }
 
     setIsSavingModel(true);
     try {
+      const bodyPayload: Record<string, string> = {
+        llm_provider: provider,
+      };
+      if (cleanedModel) {
+        bodyPayload.llm_model = cleanedModel;
+      }
       const res = await agentFetchJson<{ settings: Record<string, unknown> }>(
         "/api/v1/organizations/settings",
         {
           method: "PATCH",
           getToken,
-          body: {
-            llm_provider: provider,
-            llm_model: chosenModel,
-          },
+          body: bodyPayload,
         }
       );
       if (!res.ok) {
@@ -298,14 +422,76 @@ export function ModelProvidersCard({
         return;
       }
       setActiveProvider(provider);
-      setActiveModel(chosenModel);
-      toast.success(
-        `Active model set to ${PROVIDER_META[provider].label} (${chosenModel}).`
-      );
+      setActiveModel(cleanedModel);
+      if (!cleanedModel) {
+        setModelSearchQuery("");
+        void fetchLiveModels(provider, parseBudgetInput());
+        toast.success(
+          `Switched active key to ${PROVIDER_META[provider].label}. Choose a model below.`
+        );
+      } else {
+        toast.success(
+          `Active model set to ${PROVIDER_META[provider].label} (${cleanedModel}).`
+        );
+      }
     } catch {
       toast.error("Unable to reach agent engine.");
     } finally {
       setIsSavingModel(false);
+    }
+  };
+
+  const parseBudgetInput = React.useCallback((): number | null => {
+    const trimmed = budgetInput.trim();
+    if (!trimmed) return null;
+    const parsed = Number(trimmed);
+    if (Number.isNaN(parsed) || parsed < 0) return null;
+    return parsed;
+  }, [budgetInput]);
+
+  const handleApplyBudget = async (nextBudgetValue: number | null) => {
+    const nextStr = nextBudgetValue === null ? "" : String(nextBudgetValue);
+    setBudgetInput(nextStr);
+
+    if (!canPersistToApi) {
+      toast.success(
+        nextBudgetValue === null
+          ? "Cleared model budget filter."
+          : `Model budget filter set to $${nextBudgetValue.toFixed(2)}.`
+      );
+      return;
+    }
+
+    setIsApplyingBudget(true);
+    try {
+      const bodyPayload: Record<string, unknown> =
+        nextBudgetValue === null
+          ? { clear_llm_budget: true }
+          : { llm_budget_usd: nextBudgetValue };
+      const res = await agentFetchJson<{ settings: Record<string, unknown> }>(
+        "/api/v1/organizations/settings",
+        {
+          method: "PATCH",
+          getToken,
+          body: bodyPayload,
+        }
+      );
+      if (!res.ok) {
+        toast.error(res.message || "Failed to update model budget filter.");
+        return;
+      }
+      if (hasActiveKey) {
+        await fetchLiveModels(activeProvider, nextBudgetValue);
+      }
+      toast.success(
+        nextBudgetValue === null
+          ? "Cleared custom model budget filter."
+          : `Showing models within $${nextBudgetValue.toFixed(2)} budget.`
+      );
+    } catch {
+      toast.error("Unable to reach agent engine.");
+    } finally {
+      setIsApplyingBudget(false);
     }
   };
 
@@ -316,6 +502,7 @@ export function ModelProvidersCard({
           p.provider === provider ? { ...p, configured: false } : p
         )
       );
+      setLiveModelsByProvider((prev) => ({ ...prev, [provider]: undefined }));
       toast.success(`${PROVIDER_META[provider].label} API key removed.`);
       return;
     }
@@ -336,7 +523,18 @@ export function ModelProvidersCard({
         );
         return;
       }
+      setLiveModelsByProvider((prev) => ({ ...prev, [provider]: undefined }));
+      setModelsErrorByProvider((prev) => ({ ...prev, [provider]: undefined }));
       applyServerStatus(res.data);
+      const nextStatus = res.data.providers?.find(
+        (p) => p.provider === res.data.active_provider
+      );
+      if (
+        res.data.active_provider &&
+        (nextStatus?.configured || nextStatus?.has_env_fallback)
+      ) {
+        void fetchLiveModels(res.data.active_provider, parseBudgetInput());
+      }
       toast.success(`${PROVIDER_META[provider].label} API key removed.`);
     } catch {
       toast.error("Unable to reach agent engine.");
@@ -346,7 +544,31 @@ export function ModelProvidersCard({
   };
 
   const activeMeta = PROVIDER_META[activeProvider] ?? PROVIDER_META.anthropic;
-  const activeSuggestions = activeMeta.suggestedModels;
+  const activeStatus = providers.find((p) => p.provider === activeProvider);
+  const hasActiveKey = Boolean(
+    activeStatus?.configured || activeStatus?.has_env_fallback
+  );
+  const configuredProviders = providers.filter(
+    (p) => p.configured || p.has_env_fallback
+  );
+  const rawLiveModels = liveModelsByProvider[activeProvider] ?? [];
+  const activeCatalogMeta = catalogMetaByProvider[activeProvider];
+  const detectedBudgetUsd = activeCatalogMeta?.detectedBudgetUsd ?? null;
+  const appliedBudgetUsd = activeCatalogMeta?.appliedBudgetUsd ?? null;
+  const totalProviderModels =
+    activeCatalogMeta?.totalModels ?? rawLiveModels.length;
+  const isFetchingModels = loadingModelsFor === activeProvider;
+  const modelsError = modelsErrorByProvider[activeProvider];
+  const normalizedQuery = modelSearchQuery.trim().toLowerCase();
+  const filteredModels = normalizedQuery
+    ? rawLiveModels.filter(
+        (m) =>
+          m.id.toLowerCase().includes(normalizedQuery) ||
+          m.name.toLowerCase().includes(normalizedQuery)
+      )
+    : rawLiveModels;
+  const activeModelInList = filteredModels.some((m) => m.id === activeModel);
+  const activeModelInRawList = rawLiveModels.some((m) => m.id === activeModel);
 
   return (
     <Card>
@@ -560,67 +782,297 @@ export function ModelProvidersCard({
               })}
             </div>
 
-            {/* Active Model Configuration */}
-            <div className="rounded-lg border border-border bg-card p-4 space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-end gap-3">
-                <div className="flex-1 space-y-1.5">
-                  <label
-                    htmlFor="active-llm-model-input"
-                    className="block text-xs font-medium text-foreground"
-                  >
-                    Active Model ({activeMeta.label})
-                  </label>
-                  <Input
-                    id="active-llm-model-input"
-                    name="llm_model"
-                    autoCorrect="off"
-                    autoCapitalize="none"
-                    spellCheck={false}
-                    list="active-llm-model-suggestions"
-                    value={activeModel}
-                    onChange={(e) => setActiveModel(e.target.value)}
-                    placeholder={activeMeta.defaultModel}
-                    className="font-mono text-xs"
-                  />
-                  <datalist id="active-llm-model-suggestions">
-                    {activeSuggestions.map((m) => (
-                      <option key={m} value={m} />
-                    ))}
-                  </datalist>
+            {/* Active API Key & Real-Time Model Selection */}
+            <div className="rounded-lg border border-border bg-card p-4 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h3 className="text-xs font-semibold text-foreground">
+                    Real-Time Model Selection
+                  </h3>
+                  <p className="text-[11px] text-muted-foreground">
+                    Choose an active API key and select any available model
+                    fetched directly from {activeMeta.label}.
+                  </p>
                 </div>
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  disabled={isSavingModel}
-                  onClick={() =>
-                    void handleSetActiveProvider(activeProvider, activeModel)
-                  }
-                  className="shrink-0"
-                >
-                  {isSavingModel ? (
-                    <>
-                      <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      <span>Updating...</span>
-                    </>
-                  ) : (
-                    <span>Save Active Model</span>
-                  )}
-                </Button>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                <span>Presets:</span>
-                {activeSuggestions.map((preset) => (
-                  <button
-                    key={preset}
+                {hasActiveKey && (
+                  <Button
                     type="button"
-                    onClick={() => setActiveModel(preset)}
-                    className="rounded border border-border px-2 py-0.5 font-mono text-[11px] text-foreground hover:bg-accent transition-colors"
+                    variant="outline"
+                    size="sm"
+                    disabled={isFetchingModels}
+                    onClick={() =>
+                      void fetchLiveModels(activeProvider, parseBudgetInput())
+                    }
+                    className="h-7 text-xs shrink-0"
                   >
-                    {preset}
-                  </button>
-                ))}
+                    <RefreshCw
+                      className={`h-3.5 w-3.5 ${
+                        isFetchingModels ? "motion-safe:animate-spin" : ""
+                      }`}
+                    />
+                    <span>
+                      {isFetchingModels ? "Fetching..." : "Refresh Models"}
+                    </span>
+                  </Button>
+                )}
               </div>
+
+              {configuredProviders.length > 0 && (
+                <div className="space-y-1.5">
+                  <span className="block text-xs font-medium text-foreground">
+                    Active API Key
+                  </span>
+                  <div
+                    role="group"
+                    aria-label="Choose active API key"
+                    className="flex flex-wrap gap-2"
+                  >
+                    {configuredProviders.map((prov) => {
+                      const selected = prov.provider === activeProvider;
+                      return (
+                        <button
+                          key={prov.provider}
+                          type="button"
+                          aria-pressed={selected}
+                          disabled={isSavingModel}
+                          onClick={() => {
+                            if (!selected) {
+                              void handleSetActiveProvider(prov.provider);
+                            }
+                          }}
+                          className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 ${
+                            selected
+                              ? "border-emerald-500/60 bg-emerald-500/10 text-emerald-300"
+                              : "border-border bg-muted/20 text-muted-foreground hover:text-foreground hover:bg-accent"
+                          }`}
+                        >
+                          <Sparkles className="h-3 w-3" />
+                          <span>{PROVIDER_META[prov.provider].label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {!hasActiveKey ? (
+                <p className="rounded-md border border-dashed border-border bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground">
+                  Add an API key for OpenAI, Anthropic, or OpenRouter above to
+                  fetch all real-time available models.
+                </p>
+              ) : isFetchingModels && rawLiveModels.length === 0 ? (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="flex items-center gap-2 rounded-md border border-border bg-muted/20 px-3 py-2.5 text-xs text-muted-foreground"
+                >
+                  <Loader2 className="h-4 w-4 motion-safe:animate-spin" />
+                  <span>
+                    Fetching live available models from {activeMeta.label}...
+                  </span>
+                </div>
+              ) : modelsError && rawLiveModels.length === 0 ? (
+                <div
+                  role="alert"
+                  className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2.5 text-xs text-destructive"
+                >
+                  <span>{modelsError}</span>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    onClick={() => void fetchLiveModels(activeProvider)}
+                    className="h-7 text-xs shrink-0"
+                  >
+                    Retry
+                  </Button>
+                </div>
+              ) : (
+                <div className="space-y-3">
+                  {modelsError && (
+                    <p role="alert" className="text-xs text-destructive">
+                      {modelsError}
+                    </p>
+                  )}
+
+                  <div className="space-y-2 rounded-md border border-border/80 bg-muted/20 p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label
+                        htmlFor="live-model-budget"
+                        className="text-xs font-medium text-foreground"
+                      >
+                        Model Budget Filter ($ USD)
+                      </label>
+                      <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
+                        {detectedBudgetUsd !== null && (
+                          <Badge variant="outline" className="text-[11px]">
+                            Key Budget: ${detectedBudgetUsd.toFixed(2)}
+                            {activeCatalogMeta?.isFreeTier
+                              ? " (Free Tier)"
+                              : ""}
+                          </Badge>
+                        )}
+                        {appliedBudgetUsd !== null && (
+                          <Badge variant="running" className="text-[11px]">
+                            Active Cap: ${appliedBudgetUsd.toFixed(2)}
+                          </Badge>
+                        )}
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Input
+                        id="live-model-budget"
+                        type="number"
+                        min={0}
+                        step="0.5"
+                        value={budgetInput}
+                        onChange={(e) => setBudgetInput(e.target.value)}
+                        placeholder="Auto from key (or enter e.g. 0)"
+                        className="h-8 w-48 font-mono text-xs"
+                      />
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={isApplyingBudget || isFetchingModels}
+                        onClick={() =>
+                          void handleApplyBudget(parseBudgetInput())
+                        }
+                        className="h-8 text-xs"
+                      >
+                        Apply Budget
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        disabled={isApplyingBudget || isFetchingModels}
+                        onClick={() => void handleApplyBudget(0)}
+                        className="h-8 text-xs"
+                      >
+                        $0 Free Only
+                      </Button>
+                      {budgetInput.trim() !== "" && (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          disabled={isApplyingBudget || isFetchingModels}
+                          onClick={() => void handleApplyBudget(null)}
+                          className="h-8 text-xs text-muted-foreground"
+                        >
+                          Clear
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+
+                  {appliedBudgetUsd === 0 && rawLiveModels.length === 0 ? (
+                    <p
+                      role="status"
+                      aria-live="polite"
+                      className="rounded-md border border-amber-500/30 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-200"
+                    >
+                      No $0.00 (free) models are available for{" "}
+                      {activeMeta.label} out of {totalProviderModels} provider
+                      models. Raise or clear your budget filter above, or switch
+                      to an OpenRouter key with free models.
+                    </p>
+                  ) : null}
+
+                  <search className="space-y-1.5">
+                    <label
+                      htmlFor="live-model-search"
+                      className="block text-xs font-medium text-foreground"
+                    >
+                      Search {activeMeta.label} Models
+                    </label>
+                    <div className="relative">
+                      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+                      <Input
+                        id="live-model-search"
+                        type="search"
+                        value={modelSearchQuery}
+                        onChange={(e) => setModelSearchQuery(e.target.value)}
+                        placeholder={`Filter ${rawLiveModels.length} live models by name or ID...`}
+                        className="pl-8 text-xs"
+                      />
+                    </div>
+                  </search>
+
+                  <div className="flex flex-col sm:flex-row sm:items-end gap-3">
+                    <div className="flex-1 space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <label
+                          htmlFor="active-llm-model-select"
+                          className="block text-xs font-medium text-foreground"
+                        >
+                          Available Model ({activeMeta.label})
+                        </label>
+                        <span
+                          aria-live="polite"
+                          className="text-[11px] text-muted-foreground"
+                        >
+                          {filteredModels.length} of {rawLiveModels.length}{" "}
+                          eligible
+                          {totalProviderModels > rawLiveModels.length
+                            ? ` (${totalProviderModels} total)`
+                            : ""}
+                        </span>
+                      </div>
+                      <select
+                        id="active-llm-model-select"
+                        name="llm_model"
+                        value={activeModel}
+                        onChange={(e) => setActiveModel(e.target.value)}
+                        className="flex h-9 w-full cursor-pointer rounded-md border border-input bg-background px-3 py-1.5 font-mono text-xs text-foreground shadow-sm transition-colors hover:border-zinc-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                      >
+                        <option value="">
+                          {filteredModels.length > 0
+                            ? `Select a real-time model (${filteredModels.length} available)...`
+                            : "No matching models within budget"}
+                        </option>
+                        {activeModel && !activeModelInList && (
+                          <option value={activeModel}>
+                            {activeModel} (
+                            {!activeModelInRawList && appliedBudgetUsd !== null
+                              ? "outside current budget"
+                              : "current saved selection"}
+                            )
+                          </option>
+                        )}
+                        {filteredModels.map((m) => (
+                          <option key={m.id} value={m.id}>
+                            {formatModelCostLabel(m)}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      disabled={isSavingModel || !activeModel.trim()}
+                      onClick={() =>
+                        void handleSetActiveProvider(
+                          activeProvider,
+                          activeModel
+                        )
+                      }
+                      className="shrink-0"
+                    >
+                      {isSavingModel ? (
+                        <>
+                          <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
+                          <span>Updating...</span>
+                        </>
+                      ) : (
+                        <span>Save Active Model</span>
+                      )}
+                    </Button>
+                  </div>
+                </div>
+              )}
             </div>
           </>
         )}

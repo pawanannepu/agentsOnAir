@@ -15,13 +15,23 @@ from app.application.schemas.review_rules import (
     FindingFeedbackStateResponse,
     LearnedPreferenceResponse,
 )
+from app.application.services.github_token_resolver import resolve_org_github_pat
+from app.application.services.model_provider_resolver import resolve_org_model_config
 from app.application.use_cases.review_feedback import ReviewFeedbackUseCase
 from app.core.auth import AuthUserContext
 from app.core.config import settings
-from app.domain.exceptions import ConflictError, NotFoundError, ValidationError
+from app.domain.exceptions import (
+    ConflictError,
+    ExternalServiceError,
+    NotFoundError,
+    ValidationError,
+)
 from app.infrastructure.db.models.pr_review_finding import PRReviewFindingModel
 from app.infrastructure.db.models.pull_request_review import PullRequestReviewModel
 from app.infrastructure.db.models.repository import RepositoryModel
+from app.infrastructure.db.repositories.credential_repository import (
+    SqlAlchemyCredentialRepository,
+)
 from app.infrastructure.db.repositories.pr_review_repository import (
     SqlAlchemyPRReviewRepository,
 )
@@ -33,6 +43,7 @@ from app.infrastructure.db.repositories.review_feedback_repository import (
 )
 from app.infrastructure.db.session import get_db
 from app.infrastructure.github.github_service import GitHubService
+from app.infrastructure.queue.arq_queue import get_task_queue
 
 router = APIRouter()
 
@@ -116,12 +127,26 @@ async def trigger_pr_review(
         )
 
     # Fetch PR details from GitHub
+    cred_repo = SqlAlchemyCredentialRepository(db)
+    pat_token = await resolve_org_github_pat(cred_repo, org.id)
+    model_cfg = await resolve_org_model_config(cred_repo, org)
     github_service = GitHubService(
         app_id=settings.GITHUB_APP_ID,
         private_key=settings.GITHUB_APP_PRIVATE_KEY,
+        pat_token=pat_token,
     )
-    token = await github_service.get_installation_token(repo.github_installation_id)
-    pr_info = await github_service.get_pull_request(repo.full_name, pr_number, token)
+    try:
+        token = await github_service.get_installation_token(repo.github_installation_id)
+        pr_info = await github_service.get_pull_request(
+            repo.full_name, pr_number, token
+        )
+    except ValidationError as exc:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Pull request #{pr_number} not found in {repo.full_name}",
+        ) from exc
+    except ExternalServiceError as exc:
+        raise HTTPException(status_code=502, detail=exc.message) from exc
 
     try:
         review = await pr_review_repo.create_review(
@@ -132,10 +157,13 @@ async def trigger_pr_review(
             pr_author=pr_info.get("user", {}).get("login", "unknown"),
             head_commit_sha=pr_info.get("head", {}).get("sha", ""),
             base_commit_sha=pr_info.get("base", {}).get("sha", ""),
-            model_name="claude-3-5-sonnet",
+            model_name=model_cfg.model,
         )
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    await db.commit()
+    await get_task_queue().enqueue_pr_review(org.id, review.id)
 
     return {
         "id": str(review.id),

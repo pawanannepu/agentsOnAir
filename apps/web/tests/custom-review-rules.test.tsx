@@ -494,4 +494,75 @@ describe("Spec 0009 Drizzle Schema & Console UI (AC-7)", () => {
       screen.queryByRole("button", { name: /Save Overrides/i })
     ).not.toBeInTheDocument();
   });
+
+  it("triggers a PR review from ReviewsView Run PR Review dialog", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockImplementation((url: string, init?: RequestInit) => {
+        if (url.includes("/api/v1/repositories")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                items: [{ id: "repo-1", full_name: "pawanannepu/Webly-App" }],
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        if (
+          url.endsWith("/api/v1/repos/repo-1/pulls/1/reviews") &&
+          init?.method === "POST"
+        ) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                id: "rev-new",
+                status: "pending",
+                pr_number: 1,
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        if (url.includes("/api/v1/reviews?")) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ items: [], total: 0 }), {
+              status: 200,
+            })
+          );
+        }
+        return Promise.resolve(new Response("{}", { status: 200 }));
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <BreadcrumbProvider>
+        <ReviewsView canLoadFromApi getToken={async () => "tok"} />
+      </BreadcrumbProvider>
+    );
+
+    const runButton = await screen.findByRole("button", {
+      name: /Run PR Review/i,
+    });
+    await waitFor(() => {
+      expect(runButton).not.toBeDisabled();
+    });
+
+    fireEvent.click(runButton);
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/Run Full-Context PR Review/i)
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: /Start Review/i }));
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining("/api/v1/repos/repo-1/pulls/1/reviews"),
+        expect.objectContaining({ method: "POST" })
+      );
+    });
+  });
 });

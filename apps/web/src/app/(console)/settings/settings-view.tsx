@@ -35,6 +35,7 @@ import { toast } from "@/components/ui/sonner";
 import { agentFetchJson } from "@/lib/review-api";
 import { OrgReviewGuidelinesCard } from "@/components/settings/org-review-guidelines-card";
 import { ModelProvidersCard } from "@/components/settings/model-providers-card";
+import { GitHubAccessCard } from "@/components/settings/github-access-card";
 import {
   OrgIdentityAndDangerPanel,
   OrgInvitationsPanel,
@@ -370,6 +371,11 @@ export function SettingsView({
           </Card>
 
           <ModelProvidersCard
+            canPersistToApi={canPersistToApi}
+            getToken={getToken}
+          />
+
+          <GitHubAccessCard
             canPersistToApi={canPersistToApi}
             getToken={getToken}
           />

@@ -1,5 +1,6 @@
-"""Structured code reviewer agent using Claude Sonnet schema (AC-4, AC-5)."""
+"""Structured code reviewer agent using configured LLM provider schema (AC-4, AC-5)."""
 
+import json
 import uuid
 from dataclasses import dataclass
 from typing import Literal
@@ -7,6 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.application.services.review_context_service import ReviewContextService
+from app.infrastructure.llm.client import LLMChatClient, extract_json_object
 
 _SEVERITY_ORDER = {"critical": 4, "major": 3, "minor": 2, "info": 1}
 
@@ -117,10 +119,12 @@ class CodeReviewAnalyzerNode:
         api_key: str | None = None,
         model: str = "claude-sonnet-4",
         provider: str = "anthropic",
+        llm_client: LLMChatClient | None = None,
     ) -> None:
         self.api_key = api_key
         self.model = model
         self.provider = provider
+        self.llm_client = llm_client or LLMChatClient()
 
     def resolve_verdict(
         self,
@@ -160,9 +164,51 @@ class CodeReviewAnalyzerNode:
     ) -> ReviewEngineResult:
         """Run analysis on diff and symbol context with preference/rule validation."""
         findings_data: list[dict] = []
+        llm_prompt_tokens: int | None = None
+        llm_completion_tokens: int | None = None
+        llm_summary: str | None = None
+        resolved_model = self.model
 
         if simulated_findings is not None:
             findings_data = simulated_findings
+        elif self.api_key and self.api_key.strip():
+            pr_prompt = json.dumps(
+                {
+                    "diff_context": tier1_diff_context[:24000],
+                    "symbol_context": tier2_symbol_context[:12000],
+                    "omitted_files": omitted_files or [],
+                },
+                indent=2,
+            )
+            system = (
+                f"{self.SYSTEM_INSTRUCTIONS}\n"
+                'Respond with ONE JSON object: {"summary": "...", "findings": '
+                '[{"file_path": "...", "line_number": 1, "side": "RIGHT", '
+                '"severity": "critical|major|minor|info", '
+                '"category": "security|bug|performance|architecture|style", '
+                '"title": "...", "message": "...", "suggested_patch": null, '
+                '"rule_id": null}]}.'
+            )
+            completion = await self.llm_client.complete(
+                provider=self.provider,
+                model=self.model,
+                api_key=self.api_key,
+                messages=[{"role": "user", "content": pr_prompt}],
+                system_prompt=system,
+            )
+            llm_prompt_tokens = completion.prompt_tokens
+            llm_completion_tokens = completion.completion_tokens
+            resolved_model = completion.model or self.model
+            parsed = extract_json_object(completion.content)
+            if parsed:
+                if isinstance(parsed.get("summary"), str):
+                    llm_summary = parsed["summary"]
+                if isinstance(parsed.get("findings"), list):
+                    findings_data = [
+                        dict(item)
+                        for item in parsed["findings"]
+                        if isinstance(item, dict)
+                    ]
         else:
             if "TODO" in tier1_diff_context:
                 findings_data.append(
@@ -200,6 +246,8 @@ class CodeReviewAnalyzerNode:
             f"- Blocking issues (critical/major): {blocking_count}",
             f"- Non-blocking issues (minor/info): {non_blocking_count}",
         ]
+        if llm_summary:
+            summary_parts.append(f"\n{llm_summary}")
         if omitted_files:
             omitted_list = ", ".join(omitted_files[:5])
             summary_parts.append(
@@ -208,17 +256,25 @@ class CodeReviewAnalyzerNode:
             )
 
         summary = "\n".join(summary_parts)
-        prompt_tokens = max(
-            300,
-            (
-                len(self.SYSTEM_INSTRUCTIONS)
-                + len(tier1_diff_context)
-                + len(tier2_symbol_context)
+        prompt_tokens = (
+            llm_prompt_tokens
+            if llm_prompt_tokens is not None
+            else max(
+                300,
+                (
+                    len(self.SYSTEM_INSTRUCTIONS)
+                    + len(tier1_diff_context)
+                    + len(tier2_symbol_context)
+                )
+                // 4
+                + 200,
             )
-            // 4
-            + 200,
         )
-        completion_tokens = max(100, len(summary) // 4 + len(validated_findings) * 40)
+        completion_tokens = (
+            llm_completion_tokens
+            if llm_completion_tokens is not None
+            else max(100, len(summary) // 4 + len(validated_findings) * 40)
+        )
 
         return ReviewEngineResult(
             verdict=verdict,
@@ -227,7 +283,7 @@ class CodeReviewAnalyzerNode:
             blocking_count=blocking_count,
             non_blocking_count=non_blocking_count,
             provider=self.provider,
-            model=self.model,
+            model=resolved_model,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
         )

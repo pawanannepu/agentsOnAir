@@ -284,4 +284,286 @@ describe("AI Model Providers Settings UI", () => {
 
     vi.unstubAllGlobals();
   });
+
+  it("fetches real-time models after adding an API key and lets the user filter and choose one", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockImplementation((url: string, init?: RequestInit) => {
+        if (
+          url.includes(
+            "/api/v1/organizations/model-providers/openrouter/models"
+          )
+        ) {
+          const isZeroBudget = url.includes("budget_usd=0");
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                provider: "openrouter",
+                total_models: 2,
+                detected_budget_usd: 0,
+                applied_budget_usd: isZeroBudget ? 0 : null,
+                is_free_tier: true,
+                models: isZeroBudget
+                  ? [
+                      {
+                        id: "qwen/qwen3-coder",
+                        name: "Qwen: Qwen3 Coder",
+                        is_free: true,
+                        input_cost_per_million_usd: 0,
+                        output_cost_per_million_usd: 0,
+                      },
+                    ]
+                  : [
+                      {
+                        id: "google/gemini-2.5-pro",
+                        name: "Google: Gemini 2.5 Pro",
+                        is_free: false,
+                        input_cost_per_million_usd: 1.25,
+                        output_cost_per_million_usd: 10,
+                      },
+                      {
+                        id: "qwen/qwen3-coder",
+                        name: "Qwen: Qwen3 Coder",
+                        is_free: true,
+                        input_cost_per_million_usd: 0,
+                        output_cost_per_million_usd: 0,
+                      },
+                    ],
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        if (
+          url.endsWith("/api/v1/organizations/model-providers/openrouter") &&
+          init?.method === "PUT"
+        ) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                active_provider: "openrouter",
+                active_model: "",
+                providers: [
+                  {
+                    provider: "openai",
+                    label: "OpenAI",
+                    configured: false,
+                    has_env_fallback: false,
+                  },
+                  {
+                    provider: "anthropic",
+                    label: "Anthropic",
+                    configured: false,
+                    has_env_fallback: false,
+                  },
+                  {
+                    provider: "openrouter",
+                    label: "OpenRouter",
+                    configured: true,
+                    has_env_fallback: false,
+                    key_version: 1,
+                  },
+                ],
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        if (
+          url.endsWith("/api/v1/organizations/settings") &&
+          init?.method === "PATCH"
+        ) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                id: "org-1",
+                settings: {
+                  llm_provider: "openrouter",
+                  llm_model: "qwen/qwen3-coder",
+                },
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        if (url.endsWith("/api/v1/organizations/model-providers")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                active_provider: "anthropic",
+                active_model: "",
+                providers: [
+                  {
+                    provider: "openai",
+                    label: "OpenAI",
+                    configured: false,
+                    has_env_fallback: false,
+                  },
+                  {
+                    provider: "anthropic",
+                    label: "Anthropic",
+                    configured: false,
+                    has_env_fallback: false,
+                  },
+                  {
+                    provider: "openrouter",
+                    label: "OpenRouter",
+                    configured: false,
+                    has_env_fallback: false,
+                  },
+                ],
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ items: [], settings: {}, organization: {} }),
+            { status: 200 }
+          )
+        );
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <BreadcrumbProvider>
+        <SettingsView canPersistToApi isAdmin getToken={async () => "tok"} />
+      </BreadcrumbProvider>
+    );
+
+    // No hardcoded placeholder presets shown when no provider key is configured
+    expect(
+      await screen.findByText(
+        /Add an API key for OpenAI, Anthropic, or OpenRouter above/i
+      )
+    ).toBeInTheDocument();
+    expect(screen.queryByText("Presets:")).not.toBeInTheDocument();
+
+    const openrouterInput = screen.getByLabelText("OpenRouter API Key");
+    fireEvent.change(openrouterInput, {
+      target: { value: "sk-or-v1-live-test-key-987654" },
+    });
+    const saveButtons = screen.getAllByRole("button", { name: "Save Key" });
+    fireEvent.click(saveButtons[2]!);
+
+    // Real-time models fetched immediately after adding the key
+    const select = (await screen.findByLabelText(
+      "Available Model (OpenRouter)"
+    )) as HTMLSelectElement;
+    await waitFor(() => {
+      expect(select.options.length).toBeGreaterThanOrEqual(3);
+    });
+    expect(screen.getByText(/Qwen: Qwen3 Coder/i)).toBeInTheDocument();
+    expect(screen.getByText(/Google: Gemini 2.5 Pro/i)).toBeInTheDocument();
+
+    // Filter models using search input
+    const searchInput = screen.getByLabelText("Search OpenRouter Models");
+    fireEvent.change(searchInput, { target: { value: "qwen" } });
+    expect(screen.getByText(/1 of 2 eligible/i)).toBeInTheDocument();
+
+    // Detected $0 key budget badge is visible & $0 Free Only filter persists budget
+    expect(
+      screen.getByText("Key Budget: $0.00 (Free Tier)")
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "$0 Free Only" }));
+    await waitFor(() => {
+      expect(toast.success).toHaveBeenCalledWith(
+        "Showing models within $0.00 budget."
+      );
+    });
+    expect(
+      screen.getByText(/1 of 1 eligible \(2 total\)/i)
+    ).toBeInTheDocument();
+
+    // Select a fetched model and persist it
+    fireEvent.change(select, { target: { value: "qwen/qwen3-coder" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Active Model" }));
+
+    await waitFor(() => {
+      expect(toast.success).toHaveBeenCalledWith(
+        "Active model set to OpenRouter (qwen/qwen3-coder)."
+      );
+    });
+
+    const patchCalls = fetchMock.mock.calls.filter(
+      ([u, opts]) =>
+        typeof u === "string" &&
+        u.endsWith("/api/v1/organizations/settings") &&
+        (opts as RequestInit | undefined)?.method === "PATCH"
+    );
+    expect(patchCalls.length).toBe(2);
+    expect(JSON.parse(String((patchCalls[0]![1] as RequestInit).body))).toEqual(
+      {
+        llm_budget_usd: 0,
+      }
+    );
+    expect(JSON.parse(String((patchCalls[1]![1] as RequestInit).body))).toEqual(
+      {
+        llm_provider: "openrouter",
+        llm_model: "qwen/qwen3-coder",
+      }
+    );
+
+    vi.unstubAllGlobals();
+  });
+
+  it("saves optional GitHub PAT token in Settings", async () => {
+    const fetchMock = vi
+      .fn()
+      .mockImplementation((url: string, init?: RequestInit) => {
+        if (
+          url.endsWith("/api/v1/organizations/github-token") &&
+          init?.method === "PUT"
+        ) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                configured: true,
+                has_env_fallback: false,
+                key_version: 1,
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        if (url.includes("/api/v1/organizations/github-token")) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ configured: false, has_env_fallback: false }),
+              { status: 200 }
+            )
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({ items: [], settings: {}, organization: {} }),
+            { status: 200 }
+          )
+        );
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <BreadcrumbProvider>
+        <SettingsView canPersistToApi isAdmin getToken={async () => "tok"} />
+      </BreadcrumbProvider>
+    );
+
+    const patInput = await screen.findByLabelText(
+      "GitHub Personal Access Token"
+    );
+    fireEvent.change(patInput, {
+      target: { value: "github_pat_example_123456789" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save Token" }));
+
+    await waitFor(() => {
+      expect(toast.success).toHaveBeenCalledWith(
+        "GitHub token encrypted and saved."
+      );
+    });
+
+    vi.unstubAllGlobals();
+  });
 });

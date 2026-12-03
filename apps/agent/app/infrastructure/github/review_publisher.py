@@ -133,9 +133,31 @@ class GitHubReviewPublisher:
             )
             github_review_id = review_resp.get("id")
         except Exception as exc:
-            # AC-5: If GitHub returns 422 line drift error, fall back to summary only
             err_msg = str(exc)
-            if "422" in err_msg or "Unprocessable" in err_msg:
+            is_self_review_error = (
+                "own pull request" in err_msg.lower() and github_event != "COMMENT"
+            )
+            if is_self_review_error:
+                # GitHub blocks APPROVE / REQUEST_CHANGES on PRs authored by the
+                # token owner, so fall back to COMMENT while preserving inline notes.
+                github_event = "COMMENT"
+                try:
+                    review_resp = await self._github_gateway.submit_review(
+                        repo_full_name=repo_full_name,
+                        pr_number=pr_number,
+                        commit_sha=head_commit_sha,
+                        body=final_summary,
+                        event="COMMENT",
+                        comments=inline_comments,
+                        token=token,
+                    )
+                    github_review_id = review_resp.get("id")
+                    err_msg = ""
+                except Exception as retry_exc:
+                    err_msg = str(retry_exc)
+
+            if err_msg and ("422" in err_msg or "Unprocessable" in err_msg):
+                # If GitHub returns 422 line drift error, fall back to summary only.
                 fallback_applied = True
                 logger.warning(
                     "GitHub review rejected with 422 diff drift. Fallback to summary."
@@ -162,7 +184,7 @@ class GitHubReviewPublisher:
                 )
                 github_review_id = review_resp.get("id")
                 final_summary = fallback_summary
-            else:
+            elif err_msg:
                 raise
 
         comment_id_mappings: list[tuple[uuid.UUID, int]] = []

@@ -1,5 +1,6 @@
 """GitHub App webhook receiver endpoint."""
 
+import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Request
@@ -24,6 +25,7 @@ from app.infrastructure.db.repositories.task_repository import (
 )
 from app.infrastructure.db.session import get_db
 from app.infrastructure.github.github_service import GitHubService
+from app.infrastructure.queue.arq_queue import get_task_queue
 
 router = APIRouter()
 
@@ -48,6 +50,7 @@ async def handle_github_webhook(
     github_gateway = GitHubService(
         app_id=settings.GITHUB_APP_ID,
         private_key=settings.GITHUB_APP_PRIVATE_KEY,
+        pat_token=settings.GITHUB_TOKEN,
     )
     use_case = IngestGitHubWebhookUseCase(
         repository_repo=repo_repo,
@@ -67,6 +70,18 @@ async def handle_github_webhook(
         )
     except WebhookSignatureError as exc:
         raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+    if result.status == "queued" and result.org_id:
+        await db.commit()
+        queue = get_task_queue()
+        if result.review_id:
+            await queue.enqueue_pr_review(
+                uuid.UUID(result.org_id), uuid.UUID(result.review_id)
+            )
+        elif result.task_id:
+            await queue.enqueue_execute_task(
+                uuid.UUID(result.org_id), uuid.UUID(result.task_id)
+            )
 
     response_data: dict[str, str | None] = {"status": result.status}
     if result.task_id:

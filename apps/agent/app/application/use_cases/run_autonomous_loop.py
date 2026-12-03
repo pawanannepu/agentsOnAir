@@ -50,6 +50,7 @@ from app.domain.exceptions import (
     GuardrailBlockedError,
     ProtectedBranchError,
     TaskTimeoutError,
+    ValidationError,
 )
 from app.domain.services.policy_evaluator import (
     EffectiveGuardrailPolicy,
@@ -324,10 +325,8 @@ class RunAutonomousLoopUseCase:
         task_id: uuid.UUID,
         options: dict[str, Any] | None = None,
     ) -> Task:
-        options = dict(options or {})
-
-        # 1. Fetch task, repository, and effective guardrail policy
         task = await self._task_repo.get_by_id(org_id, task_id)
+        options = {**(task.trigger_metadata or {}), **(options or {})}
         repo = await self._repository_repo.get_by_id(org_id, task.repo_id)
         policy = await self._resolve_policy(org_id, repo, options)
 
@@ -412,7 +411,18 @@ class RunAutonomousLoopUseCase:
                 read_token = await self._github_gateway.get_installation_token(
                     repo.github_installation_id, write_access=False
                 )
-                read_clone_url = f"https://x-access-token:{read_token}@github.com/{repo.full_name}.git"
+                if not read_token.startswith(("ghs_read_", "ghs_write_")):
+                    read_clone_url = (
+                        f"https://x-access-token:{read_token}@github.com/"
+                        f"{repo.full_name}.git"
+                    )
+                elif not repo.is_private:
+                    read_clone_url = f"https://github.com/{repo.full_name}.git"
+                else:
+                    raise ValidationError(
+                        "Private repository requires a GitHub Personal Access Token "
+                        "(Settings -> GitHub Repository Access) or GitHub App."
+                    )
 
             install_command = options.get("install_command") or repo.config.get(
                 "install_command"
@@ -433,9 +443,40 @@ class RunAutonomousLoopUseCase:
                 )
 
             # 5. Sub-state baseline_testing (AC-3)
-            test_command = options.get("test_command") or repo.config.get(
-                "test_command", "pytest"
+            explicit_test_cmd = options.get("test_command") or repo.config.get(
+                "test_command"
             )
+            test_command: str | None = explicit_test_cmd
+            if not test_command:
+                if read_clone_url is None:
+                    test_command = "pytest"
+                else:
+                    workspace_files = await workspace.session.list_files(".")
+                    has_pytest = any(
+                        f in ("pytest.ini", "pyproject.toml", "setup.cfg")
+                        or f.startswith("tests/")
+                        for f in workspace_files
+                    )
+                    if has_pytest:
+                        which_res = await workspace.session.execute_command(
+                            "command -v pytest"
+                        )
+                        if which_res.exit_code == 0:
+                            test_command = "pytest"
+                    elif "package.json" in workspace_files:
+                        try:
+                            pkg_raw = await workspace.session.read_file("package.json")
+                            pkg = json.loads(pkg_raw)
+                            test_script = str(
+                                (pkg.get("scripts") or {}).get("test") or ""
+                            )
+                            if (
+                                test_script
+                                and "no test specified" not in test_script.lower()
+                            ):
+                                test_command = "npm test"
+                        except Exception:
+                            pass
 
             if self._event_streamer:
                 await self._event_streamer.append_event(
@@ -450,10 +491,16 @@ class RunAutonomousLoopUseCase:
                 )
                 if remaining <= 0:
                     raise TaskTimeoutError("Active runtime budget exceeded")
-                await asyncio.wait_for(
-                    workspace.run_baseline_tests(test_command),
-                    timeout=remaining,
-                )
+                if test_command:
+                    await asyncio.wait_for(
+                        workspace.run_baseline_tests(test_command),
+                        timeout=remaining,
+                    )
+                else:
+                    await workspace.emit_log(
+                        "\u001b[33m[baseline:test]\u001b[0m No test runner detected; "
+                        "skipping baseline tests.\n"
+                    )
                 if self._event_streamer:
                     await self._event_streamer.append_event(
                         task_id,
@@ -711,7 +758,7 @@ class RunAutonomousLoopUseCase:
         task_run: TaskRun,
         sandbox: SandboxSession,
         workspace: SandboxWorkspace,
-        test_command: str,
+        test_command: str | None,
         work_branch: str,
         options: dict[str, Any],
         start_cycle: int = 1,
@@ -900,6 +947,7 @@ class RunAutonomousLoopUseCase:
                 "github_installation_id": repo.github_installation_id,
                 "base_branch": task.base_branch,
                 "work_branch": work_branch,
+                "clone_with_read_token": bool(options.get("clone_with_read_token")),
                 "test_command": test_command,
                 "cycle_number": cycle_number,
                 "target_file": options.get("target_file", "src/solution.py"),

@@ -9,6 +9,7 @@ import {
   AlertCircle,
   Loader2,
   FileCode2,
+  Play,
 } from "lucide-react";
 import {
   Card,
@@ -19,6 +20,14 @@ import {
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -81,6 +90,12 @@ export function ReviewsView({
   >(null);
   const [reloadNonce, setReloadNonce] = React.useState(0);
 
+  const [triggerOpen, setTriggerOpen] = React.useState(false);
+  const [triggerRepoId, setTriggerRepoId] = React.useState("");
+  const [triggerPrNumber, setTriggerPrNumber] = React.useState("1");
+  const [isTriggering, setIsTriggering] = React.useState(false);
+  const [triggerError, setTriggerError] = React.useState<string | null>(null);
+
   React.useEffect(() => {
     if (!canLoadFromApi) return;
     let active = true;
@@ -92,7 +107,11 @@ export function ReviewsView({
           { token }
         );
         if (res.ok && active) {
-          setRepos(res.data.items ?? []);
+          const loaded = res.data.items ?? [];
+          setRepos(loaded);
+          if (loaded.length > 0) {
+            setTriggerRepoId((prev) => prev || loaded[0].id);
+          }
         }
       } catch {
         // Ignore repo filter failure
@@ -183,7 +202,76 @@ export function ReviewsView({
     return () => {
       active = false;
     };
-  }, [canLoadFromApi, selectedReviewId, getToken]);
+  }, [canLoadFromApi, selectedReviewId, reloadNonce, getToken]);
+
+  const hasActiveReview = React.useMemo(() => {
+    const activeStatuses = new Set([
+      "pending",
+      "analyzing",
+      "reviewing",
+      "posting",
+    ]);
+    if (detail && activeStatuses.has(detail.status)) return true;
+    return reviews.some((r) => activeStatuses.has(r.status));
+  }, [detail, reviews]);
+
+  React.useEffect(() => {
+    if (!canLoadFromApi || !hasActiveReview) return;
+    const timer = window.setInterval(() => {
+      setReloadNonce((n) => n + 1);
+    }, 2500);
+    return () => window.clearInterval(timer);
+  }, [canLoadFromApi, hasActiveReview]);
+
+  const openTriggerDialog = () => {
+    setTriggerError(null);
+    if (repoFilter !== "all") {
+      setTriggerRepoId(repoFilter);
+    } else if (!triggerRepoId && repos.length > 0) {
+      setTriggerRepoId(repos[0].id);
+    }
+    setTriggerOpen(true);
+  };
+
+  const handleTriggerReview = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!triggerRepoId) {
+      setTriggerError("Select a repository.");
+      return;
+    }
+    const prNum = Number.parseInt(triggerPrNumber.trim(), 10);
+    if (!Number.isFinite(prNum) || prNum < 1) {
+      setTriggerError("Enter a valid pull request number (e.g. 1).");
+      return;
+    }
+
+    setIsTriggering(true);
+    setTriggerError(null);
+    try {
+      const token = await resolveClientAuthToken(getToken);
+      const res = await agentFetchJson<{
+        id: string;
+        status: string;
+        pr_number: number;
+      }>(`/api/v1/repos/${triggerRepoId}/pulls/${prNum}/reviews`, {
+        method: "POST",
+        token,
+        body: {},
+      });
+      if (!res.ok) {
+        setTriggerError(res.message);
+        return;
+      }
+      toast.success(`PR review started for #${prNum}.`);
+      setTriggerOpen(false);
+      setSelectedReviewId(res.data.id);
+      setReloadNonce((n) => n + 1);
+    } catch {
+      setTriggerError("Unable to reach agent engine to trigger review.");
+    } finally {
+      setIsTriggering(false);
+    }
+  };
 
   const submitFeedback = async (
     finding: PRReviewFindingDto,
@@ -298,6 +386,17 @@ export function ReviewsView({
           >
             <RefreshCw className="h-3.5 w-3.5" />
             <span>Refresh</span>
+          </Button>
+
+          <Button
+            type="button"
+            size="sm"
+            onClick={openTriggerDialog}
+            disabled={repos.length === 0}
+            className="gap-1.5 text-xs"
+          >
+            <Play className="h-3.5 w-3.5" />
+            <span>Run PR Review</span>
           </Button>
         </div>
       </div>
@@ -458,6 +557,18 @@ export function ReviewsView({
                   </CardHeader>
 
                   <CardContent className="pt-4 space-y-4">
+                    {detail.status === "failed" && detail.error_message && (
+                      <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive font-mono">
+                        Review failed: {detail.error_message}
+                      </div>
+                    )}
+
+                    {detail.summary && (
+                      <div className="rounded-lg border border-border bg-secondary/20 p-3 text-xs text-foreground whitespace-pre-wrap">
+                        {detail.summary}
+                      </div>
+                    )}
+
                     {detail.findings.length === 0 ? (
                       <div className="py-8 text-center text-xs text-muted-foreground">
                         Zero findings reported on this pull request review.
@@ -638,6 +749,89 @@ export function ReviewsView({
           </div>
         </div>
       )}
+
+      <Dialog open={triggerOpen} onOpenChange={setTriggerOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Run Full-Context PR Review</DialogTitle>
+            <DialogDescription>
+              Analyze a GitHub pull request with repository symbol context, rank
+              findings, and post review comments to GitHub.
+            </DialogDescription>
+          </DialogHeader>
+
+          <form
+            onSubmit={(e) => void handleTriggerReview(e)}
+            className="space-y-4"
+          >
+            <div className="space-y-1.5">
+              <label
+                htmlFor="trigger-review-repo"
+                className="text-xs font-medium text-foreground"
+              >
+                Repository
+              </label>
+              <Select
+                value={triggerRepoId}
+                onValueChange={(val) => setTriggerRepoId(val)}
+              >
+                <SelectTrigger id="trigger-review-repo" className="text-xs">
+                  <SelectValue placeholder="Select a repository" />
+                </SelectTrigger>
+                <SelectContent>
+                  {repos.map((r) => (
+                    <SelectItem key={r.id} value={r.id}>
+                      {r.full_name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="trigger-review-pr"
+                className="text-xs font-medium text-foreground"
+              >
+                Pull Request Number
+              </label>
+              <Input
+                id="trigger-review-pr"
+                type="number"
+                min={1}
+                value={triggerPrNumber}
+                onChange={(e) => setTriggerPrNumber(e.target.value)}
+                placeholder="1"
+                className="text-xs font-mono"
+              />
+            </div>
+
+            {triggerError && (
+              <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+                {triggerError}
+              </div>
+            )}
+
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => setTriggerOpen(false)}
+                disabled={isTriggering}
+              >
+                Cancel
+              </Button>
+              <Button type="submit" size="sm" disabled={isTriggering}>
+                {isTriggering && (
+                  <Loader2 className="h-3.5 w-3.5 mr-1.5 animate-spin" />
+                )}
+                Start Review
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -1,6 +1,8 @@
 """ARQ Redis queue adapter with in memory fallback for offline testing."""
 
+import asyncio
 import logging
+import os
 import uuid
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -56,6 +58,37 @@ class ArqTaskQueue(TaskQueue):
             self._pool = None
             return None
 
+    async def _enqueue_job(
+        self,
+        job_name: str,
+        job_id: str,
+        args: tuple[Any, ...],
+        in_process_coro_factory: Any = None,
+    ) -> str | None:
+        pool = await self._get_pool()
+        if pool is not None:
+            try:
+                job = await pool.enqueue_job(job_name, *args, _job_id=job_id)
+                job_id = job.job_id if job else job_id
+            except Exception as exc:
+                logger.warning("Failed to enqueue ARQ %s job: %s", job_name, exc)
+
+        self.scheduled_jobs.append(
+            ScheduledJobRecord(
+                job_name=job_name,
+                args=args,
+                defer_by_seconds=None,
+                job_id=job_id,
+            )
+        )
+        if (
+            pool is None
+            and in_process_coro_factory is not None
+            and not os.environ.get("PYTEST_CURRENT_TEST")
+        ):
+            _spawn_in_process_job(in_process_coro_factory())
+        return job_id
+
     async def enqueue_execute_task(
         self,
         org_id: uuid.UUID,
@@ -64,27 +97,29 @@ class ArqTaskQueue(TaskQueue):
         """Enqueue a new autonomous task execution job."""
         args = (str(org_id), str(task_id))
         job_id = f"execute:{task_id}:{uuid.uuid4().hex[:8]}"
-        pool = await self._get_pool()
-        if pool is not None:
-            try:
-                job = await pool.enqueue_job(
-                    "execute_task_job",
-                    *args,
-                    _job_id=job_id,
-                )
-                job_id = job.job_id if job else job_id
-            except Exception as exc:
-                logger.warning("Failed to enqueue ARQ execute job: %s", exc)
 
-        self.scheduled_jobs.append(
-            ScheduledJobRecord(
-                job_name="execute_task_job",
-                args=args,
-                defer_by_seconds=None,
-                job_id=job_id,
-            )
-        )
-        return job_id
+        def _spawn() -> Any:
+            from app.infrastructure.queue.worker import execute_task_job
+
+            return execute_task_job({}, str(org_id), str(task_id))
+
+        return await self._enqueue_job("execute_task_job", job_id, args, _spawn)
+
+    async def enqueue_pr_review(
+        self,
+        org_id: uuid.UUID,
+        review_id: uuid.UUID,
+    ) -> str | None:
+        """Enqueue a full-repository PR code review job."""
+        args = (str(org_id), str(review_id))
+        job_id = f"pr_review:{review_id}:{uuid.uuid4().hex[:8]}"
+
+        def _spawn() -> Any:
+            from app.infrastructure.queue.worker import execute_pr_review_job
+
+            return execute_pr_review_job({}, str(org_id), str(review_id))
+
+        return await self._enqueue_job("execute_pr_review_job", job_id, args, _spawn)
 
     async def enqueue_resume_task(
         self,
@@ -102,27 +137,20 @@ class ArqTaskQueue(TaskQueue):
             response,
         )
         job_id = f"resume:{task_id}:{uuid.uuid4().hex[:8]}"
-        pool = await self._get_pool()
-        if pool is not None:
-            try:
-                job = await pool.enqueue_job(
-                    "resume_task_job",
-                    *args,
-                    _job_id=job_id,
-                )
-                job_id = job.job_id if job else job_id
-            except Exception as exc:
-                logger.warning("Failed to enqueue ARQ resume job: %s", exc)
 
-        self.scheduled_jobs.append(
-            ScheduledJobRecord(
-                job_name="resume_task_job",
-                args=args,
-                defer_by_seconds=None,
-                job_id=job_id,
+        def _spawn() -> Any:
+            from app.infrastructure.queue.worker import resume_task_job
+
+            return resume_task_job(
+                {},
+                str(org_id),
+                str(task_id),
+                str(task_run_id) if task_run_id else None,
+                str(intervention_id) if intervention_id else None,
+                response,
             )
-        )
-        return job_id
+
+        return await self._enqueue_job("resume_task_job", job_id, args, _spawn)
 
     async def schedule_interruption_watchdog(
         self,
@@ -160,6 +188,19 @@ class ArqTaskQueue(TaskQueue):
         if self._pool is not None:
             await self._pool.aclose()
             self._pool = None
+
+
+_IN_PROCESS_TASKS: set[asyncio.Task[Any]] = set()
+
+
+def _spawn_in_process_job(coro: Any) -> None:
+    """Run queued task jobs in-process when Redis/ARQ is unavailable in local dev."""
+    try:
+        task = asyncio.create_task(coro)
+    except RuntimeError:
+        return
+    _IN_PROCESS_TASKS.add(task)
+    task.add_done_callback(_IN_PROCESS_TASKS.discard)
 
 
 _default_task_queue: ArqTaskQueue | None = None
