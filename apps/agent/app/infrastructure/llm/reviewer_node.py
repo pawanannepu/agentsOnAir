@@ -8,6 +8,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.application.services.review_context_service import ReviewContextService
+from app.core.pricing import is_free_model_id
 from app.infrastructure.llm.client import LLMChatClient, extract_json_object
 
 _SEVERITY_ORDER = {"critical": 4, "major": 3, "minor": 2, "info": 1}
@@ -48,6 +49,9 @@ class ReviewEngineResult:
     model: str = "claude-sonnet-4"
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    requested_model: str | None = None
+    provider_cost_usd: float | None = None
+    is_free_model: bool = False
 
 
 def apply_feedback_post_processing(
@@ -120,11 +124,18 @@ class CodeReviewAnalyzerNode:
         model: str = "claude-sonnet-4",
         provider: str = "anthropic",
         llm_client: LLMChatClient | None = None,
+        default_is_free: bool = False,
     ) -> None:
         self.api_key = api_key
         self.model = model
         self.provider = provider
         self.llm_client = llm_client or LLMChatClient()
+        self.default_is_free = default_is_free
+
+    @property
+    def is_free_model(self) -> bool:
+        """Return True when this analyzer runs on a free model tier."""
+        return bool(self.default_is_free or is_free_model_id(self.model))
 
     def resolve_verdict(
         self,
@@ -166,6 +177,8 @@ class CodeReviewAnalyzerNode:
         findings_data: list[dict] = []
         llm_prompt_tokens: int | None = None
         llm_completion_tokens: int | None = None
+        llm_provider_cost_usd: float | None = None
+        llm_is_free_model = self.is_free_model
         llm_summary: str | None = None
         resolved_model = self.model
 
@@ -198,6 +211,8 @@ class CodeReviewAnalyzerNode:
             )
             llm_prompt_tokens = completion.prompt_tokens
             llm_completion_tokens = completion.completion_tokens
+            llm_provider_cost_usd = completion.provider_cost_usd
+            llm_is_free_model = llm_is_free_model or completion.is_free_model
             resolved_model = completion.model or self.model
             parsed = extract_json_object(completion.content)
             if parsed:
@@ -286,4 +301,7 @@ class CodeReviewAnalyzerNode:
             model=resolved_model,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
+            requested_model=self.model,
+            provider_cost_usd=llm_provider_cost_usd,
+            is_free_model=llm_is_free_model,
         )

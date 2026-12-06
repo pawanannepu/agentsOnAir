@@ -332,13 +332,20 @@ async def _build_me_response(
     caller: AuthUserContext,
     new_access_token: str | None = None,
     new_expires_at=None,
+    include_security: bool = True,
 ) -> AuthMeResponse:
     users_repo = SqlAlchemyUserRepository(db)
     memberships_repo = SqlAlchemyOrganizationMembershipRepository(db)
     user = await users_repo.get_by_id(caller.user_id)
-    oauth_accounts = await users_repo.list_oauth_accounts(caller.user_id)
-    sessions = await users_repo.list_active_sessions(caller.user_id)
     user_orgs = await memberships_repo.list_user_orgs(caller.user_id)
+    oauth_accounts = (
+        await users_repo.list_oauth_accounts(caller.user_id) if include_security else []
+    )
+    sessions = (
+        await users_repo.list_active_sessions(caller.user_id)
+        if include_security
+        else []
+    )
 
     orgs_dto = [
         org_to_summary(org, mem.role)  # type: ignore[arg-type]
@@ -383,10 +390,15 @@ async def _build_me_response(
 async def get_me(
     caller: Annotated[AuthUserContext, Depends(get_current_user)],
     db: Annotated[AsyncSession, Depends(get_db)],
+    include_security: Annotated[bool, Query()] = True,
 ):
     """Return current user profile, linked OAuth accounts, active sessions, and orgs."""
     try:
-        return await _build_me_response(db=db, caller=caller)
+        return await _build_me_response(
+            db=db,
+            caller=caller,
+            include_security=include_security,
+        )
     except NotFoundError as exc:
         raise api_error(401, "user_not_found", exc.message) from exc
 

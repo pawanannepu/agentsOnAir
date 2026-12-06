@@ -41,6 +41,7 @@ from app.application.services.review_context_service import ReviewContextService
 from app.application.services.sandbox_workspace import SandboxWorkspace
 from app.application.services.usage_tracker import UsageTracker
 from app.core.config import settings
+from app.core.pricing import is_free_model_id
 from app.domain.entities.repository import Repository
 from app.domain.entities.task import Task
 from app.domain.entities.task_run import TaskRun
@@ -189,7 +190,23 @@ class RunAutonomousLoopUseCase:
             policy = self._policy_evaluator.merge_policy(
                 policy.to_dict(), {"guardrails": options["policy_override"]}
             )
+        policy, _budget_source = self._policy_evaluator.apply_provider_budget(
+            policy, org_settings=org_settings
+        )
         return policy
+
+    def _is_free_model_active(self, org_settings: dict[str, Any] | None = None) -> bool:
+        if bool(getattr(self._forge_agent, "is_free_model", False)):
+            return True
+        if bool(getattr(self._reviewer_critic, "is_free_model", False)):
+            return True
+        if isinstance(org_settings, dict):
+            model_name = str(org_settings.get("llm_model") or "")
+            if is_free_model_id(model_name):
+                return True
+            if bool(org_settings.get("llm_model_is_free")) and model_name:
+                return True
+        return False
 
     def _make_approval_checker(
         self,
@@ -212,6 +229,32 @@ class RunAutonomousLoopUseCase:
 
         return _check
 
+    async def _archive_transcript_best_effort(
+        self,
+        org_id: uuid.UUID,
+        task_id: uuid.UUID,
+        task_run_id: uuid.UUID,
+    ) -> None:
+        if not (self._task_transcript_repo and self._event_streamer):
+            return
+        try:
+            (
+                terminal_text,
+                events_json,
+                total_lines,
+            ) = await self._event_streamer.get_stream_transcript(task_id)
+            compressed = gzip.compress(terminal_text.encode("utf-8"))
+            await self._task_transcript_repo.create_or_update(
+                org_id=org_id,
+                task_id=task_id,
+                task_run_id=task_run_id,
+                terminal_log=compressed,
+                events_json=events_json,
+                total_lines=total_lines,
+            )
+        except Exception:
+            pass
+
     async def _halt_with_failure(
         self,
         *,
@@ -221,6 +264,7 @@ class RunAutonomousLoopUseCase:
         workspace: SandboxWorkspace | None,
         failure_reason: str,
         action_name: str,
+        failed_node: str | None = None,
         extra_audit: dict[str, Any] | None = None,
     ) -> Task:
         partial_diff = ""
@@ -289,24 +333,13 @@ class RunAutonomousLoopUseCase:
                 **(extra_audit or {}),
             },
         )
-        if self._task_transcript_repo and self._event_streamer:
-            try:
-                (
-                    terminal_text,
-                    events_json,
-                    total_lines,
-                ) = await self._event_streamer.get_stream_transcript(task.id)
-                compressed = gzip.compress(terminal_text.encode("utf-8"))
-                await self._task_transcript_repo.create_or_update(
-                    org_id=org_id,
-                    task_id=task.id,
-                    task_run_id=current_run.id,
-                    terminal_log=compressed,
-                    events_json=events_json,
-                    total_lines=total_lines,
-                )
-            except Exception:
-                pass
+        if self._event_streamer and failed_node:
+            await self._event_streamer.append_event(
+                task.id,
+                "task.step",
+                {"node": failed_node, "status": "failed"},
+            )
+        await self._archive_transcript_best_effort(org_id, task.id, current_run.id)
         if self._event_streamer:
             await self._event_streamer.append_event(
                 task.id,
@@ -329,6 +362,15 @@ class RunAutonomousLoopUseCase:
         options = {**(task.trigger_metadata or {}), **(options or {})}
         repo = await self._repository_repo.get_by_id(org_id, task.repo_id)
         policy = await self._resolve_policy(org_id, repo, options)
+        org_settings_for_free: dict[str, Any] | None = None
+        if self._organization_repo is not None:
+            try:
+                org_settings_for_free = (
+                    await self._organization_repo.get_by_id(org_id)
+                ).settings
+            except Exception:
+                org_settings_for_free = None
+        is_free_execution = self._is_free_model_active(org_settings_for_free)
 
         # 2. Transition task to in_progress and create run
         await self._task_repo.update_status(org_id, task_id, status="in_progress")
@@ -337,7 +379,10 @@ class RunAutonomousLoopUseCase:
 
         # Preflight check before allocating sandbox if monthly org cap already hit
         preflight_halt = await self._usage_tracker.check_preflight(
-            org_id, policy, task_run=task_run
+            org_id,
+            policy,
+            task_run=task_run,
+            is_free_model=is_free_execution,
         )
         if preflight_halt is not None:
             return await self._halt_with_failure(
@@ -356,15 +401,35 @@ class RunAutonomousLoopUseCase:
                 "task.step",
                 {"node": "sandbox_allocate", "status": "running"},
             )
+            await self._event_streamer.append_event(
+                task_id,
+                "task.log",
+                {
+                    "stream": "stdout",
+                    "chunk": (
+                        "\u001b[34m[sandbox:init]\u001b[0m Provisioning isolated "
+                        "sandbox runtime (pulling base image if needed)...\n"
+                    ),
+                },
+            )
 
         sandbox_timeout_seconds = policy.timeout_minutes * 60
-        sandbox = await self._sandbox_provider.create_sandbox(
-            org_id,
-            task_id,
-            timeout_seconds=sandbox_timeout_seconds,
-            network_egress_mode=policy.network_egress_mode,
-            allowed_egress_domains=policy.allowed_egress_domains,
-        )
+        try:
+            sandbox = await self._sandbox_provider.create_sandbox(
+                org_id,
+                task_id,
+                timeout_seconds=sandbox_timeout_seconds,
+                network_egress_mode=policy.network_egress_mode,
+                allowed_egress_domains=policy.allowed_egress_domains,
+            )
+        except Exception:
+            if self._event_streamer:
+                await self._event_streamer.append_event(
+                    task_id,
+                    "task.step",
+                    {"node": "sandbox_allocate", "status": "failed"},
+                )
+            raise
         await self._sandbox_run_repo.record_allocation(
             org_id=org_id,
             task_run_id=task_run.id,
@@ -374,6 +439,26 @@ class RunAutonomousLoopUseCase:
         )
 
         if self._event_streamer:
+            await self._event_streamer.append_event(
+                task_id,
+                "task.meta",
+                {
+                    "sandbox_provider": sandbox.provider,
+                    "sandbox_id": sandbox.id,
+                    "started_at": datetime.now(UTC).isoformat(),
+                },
+            )
+            await self._event_streamer.append_event(
+                task_id,
+                "task.log",
+                {
+                    "stream": "stdout",
+                    "chunk": (
+                        f"\u001b[32m[sandbox:ready]\u001b[0m Allocated "
+                        f"{sandbox.provider} sandbox ({sandbox.id}).\n"
+                    ),
+                },
+            )
             await self._event_streamer.append_event(
                 task_id,
                 "task.step",
@@ -515,8 +600,15 @@ class RunAutonomousLoopUseCase:
                     workspace=workspace,
                     failure_reason="timeout_exceeded",
                     action_name="task_failed_timeout",
+                    failed_node="baseline_testing",
                 )
             except BaselineTestFailedError as exc:
+                if self._event_streamer:
+                    await self._event_streamer.append_event(
+                        task_id,
+                        "task.step",
+                        {"node": "baseline_testing", "status": "failed"},
+                    )
                 await self._task_run_repo.complete_run(
                     org_id=org_id,
                     task_run_id=task_run.id,
@@ -538,6 +630,7 @@ class RunAutonomousLoopUseCase:
                         "details": str(exc),
                     },
                 )
+                await self._archive_transcript_best_effort(org_id, task.id, task_run.id)
                 if self._event_streamer:
                     await self._event_streamer.append_event(
                         task_id,
@@ -776,8 +869,12 @@ class RunAutonomousLoopUseCase:
         )
 
         async def _preflight_hook() -> None:
+            is_free = self._is_free_model_active()
             halt = await self._usage_tracker.check_preflight(
-                org_id, policy, task_run=current_run
+                org_id,
+                policy,
+                task_run=current_run,
+                is_free_model=is_free,
             )
             if halt == "budget_exceeded":
                 raise BudgetExceededError("Spending cap reached before model call")
@@ -790,7 +887,17 @@ class RunAutonomousLoopUseCase:
             model: str,
             prompt_tokens: int,
             completion_tokens: int,
+            *,
+            requested_model: str | None = None,
+            provider_cost_usd: float | None = None,
+            is_free_model: bool = False,
         ) -> None:
+            effective_is_free = (
+                is_free_model
+                or self._is_free_model_active()
+                or is_free_model_id(model)
+                or is_free_model_id(requested_model)
+            )
             result, halt_reason = await self._usage_tracker.record_call_and_check(
                 org_id=org_id,
                 provider=provider,
@@ -801,6 +908,9 @@ class RunAutonomousLoopUseCase:
                 policy=policy,
                 task_id=task.id,
                 task_run=current_run,
+                provider_cost_usd=provider_cost_usd,
+                requested_model=requested_model,
+                is_free_model=effective_is_free,
             )
             current_run.prompt_tokens += prompt_tokens
             current_run.completion_tokens += completion_tokens
@@ -831,6 +941,9 @@ class RunAutonomousLoopUseCase:
                 res.model,
                 res.prompt_tokens,
                 res.completion_tokens,
+                requested_model=res.requested_model,
+                provider_cost_usd=res.provider_cost_usd,
+                is_free_model=res.is_free_model,
             )
 
         async def _on_reviewer_usage(res: ReviewerResult) -> None:
@@ -840,7 +953,23 @@ class RunAutonomousLoopUseCase:
                 res.model,
                 res.prompt_tokens,
                 res.completion_tokens,
+                requested_model=res.requested_model,
+                provider_cost_usd=res.provider_cost_usd,
+                is_free_model=res.is_free_model,
             )
+
+        last_active_node = "forge_react_loop"
+
+        async def _on_graph_step(
+            node: str, step_status: str, cycle: int | None = None
+        ) -> None:
+            nonlocal last_active_node
+            last_active_node = node
+            if self._event_streamer:
+                payload: dict[str, Any] = {"node": node, "status": step_status}
+                if cycle is not None:
+                    payload["cycle"] = cycle
+                await self._event_streamer.append_event(task.id, "task.step", payload)
 
         checkpointer = PostgresTaskCheckpointSaver()
         graph = build_task_cycle_graph(
@@ -856,6 +985,7 @@ class RunAutonomousLoopUseCase:
             approval_checker=self._make_approval_checker(
                 org_id, task.id, active_approved_hashes
             ),
+            on_step=_on_graph_step,
         )
 
         final_graph_output: dict[str, Any] = {}
@@ -981,17 +1111,6 @@ class RunAutonomousLoopUseCase:
                 and cycle_number == start_cycle
             )
 
-            if self._event_streamer:
-                await self._event_streamer.append_event(
-                    task.id,
-                    "task.step",
-                    {
-                        "node": "forge_react_loop",
-                        "status": "running",
-                        "cycle": cycle_number,
-                    },
-                )
-
             remaining_seconds = self._usage_tracker.get_remaining_active_seconds(
                 current_run, policy
             )
@@ -1003,6 +1122,7 @@ class RunAutonomousLoopUseCase:
                     workspace=workspace,
                     failure_reason="timeout_exceeded",
                     action_name="task_failed_timeout",
+                    failed_node=last_active_node,
                 )
                 return halted, False
 
@@ -1072,6 +1192,7 @@ class RunAutonomousLoopUseCase:
                     workspace=workspace,
                     failure_reason="budget_exceeded",
                     action_name="task_failed_budget_exceeded",
+                    failed_node=last_active_node,
                 )
                 return halted, False
             except (TimeoutError, TaskTimeoutError):
@@ -1082,6 +1203,7 @@ class RunAutonomousLoopUseCase:
                     workspace=workspace,
                     failure_reason="timeout_exceeded",
                     action_name="task_failed_timeout",
+                    failed_node=last_active_node,
                 )
                 return halted, False
             except ProtectedBranchError as exc:
@@ -1092,6 +1214,7 @@ class RunAutonomousLoopUseCase:
                     workspace=workspace,
                     failure_reason="protected_branch_blocked",
                     action_name="task_failed_protected_branch",
+                    failed_node=last_active_node,
                     extra_audit={"details": str(exc), "branch": work_branch},
                 )
                 return halted, False
@@ -1103,6 +1226,7 @@ class RunAutonomousLoopUseCase:
                     workspace=workspace,
                     failure_reason=exc.reason,
                     action_name="task_failed_guardrail_blocked",
+                    failed_node=last_active_node,
                     extra_audit={"details": str(exc)},
                 )
                 return halted, False
@@ -1306,17 +1430,6 @@ class RunAutonomousLoopUseCase:
                     paused_task = await self._task_repo.get_by_id(org_id, task.id)
                     return paused_task, True
 
-            if self._event_streamer:
-                await self._event_streamer.append_event(
-                    task.id,
-                    "task.step",
-                    {
-                        "node": "reviewer_evaluating",
-                        "status": "running",
-                        "cycle": cycle_number,
-                    },
-                )
-
             final_forge_result = ForgeResult(
                 completed=bool(graph_output.get("forge_completed", True)),
                 summary=str(graph_output.get("forge_summary", "")),
@@ -1375,6 +1488,7 @@ class RunAutonomousLoopUseCase:
                     workspace=workspace,
                     failure_reason="review_cycle_limit_exhausted",
                     action_name="task_failed_cycle_limit",
+                    failed_node="code_review",
                     extra_audit={"cycles": max_cycles, "findings": findings},
                 )
                 return halted, False
@@ -1434,24 +1548,7 @@ class RunAutonomousLoopUseCase:
         )
 
         # Archive execution transcript to database if repository available
-        if self._task_transcript_repo and self._event_streamer:
-            try:
-                (
-                    terminal_text,
-                    events_json,
-                    total_lines,
-                ) = await self._event_streamer.get_stream_transcript(task.id)
-                compressed = gzip.compress(terminal_text.encode("utf-8"))
-                await self._task_transcript_repo.create_or_update(
-                    org_id=org_id,
-                    task_id=task.id,
-                    task_run_id=current_run.id,
-                    terminal_log=compressed,
-                    events_json=events_json,
-                    total_lines=total_lines,
-                )
-            except Exception:
-                pass
+        await self._archive_transcript_best_effort(org_id, task.id, current_run.id)
 
         if self._event_streamer:
             await self._event_streamer.append_event(

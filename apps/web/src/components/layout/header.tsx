@@ -2,17 +2,57 @@
 
 import * as React from "react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import { ChevronRight, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
-import { useBreadcrumbs } from "./breadcrumb-context";
+import { type BreadcrumbItem, useBreadcrumbs } from "./breadcrumb-context";
 
 export interface HeaderProps {
   onOpenCommand: () => void;
   isStreamActive?: boolean;
 }
 
+const noopSubscribe = () => () => {};
+
+function deriveRouteBreadcrumbs(pathname: string | null): BreadcrumbItem[] {
+  if (!pathname) return [];
+  if (pathname === "/tasks") return [{ label: "Tasks" }];
+  if (pathname.startsWith("/tasks/")) {
+    const taskId = pathname.slice("/tasks/".length).split("/")[0] ?? "";
+    return taskId
+      ? [{ label: "Tasks", href: "/tasks" }, { label: taskId.slice(0, 8) }]
+      : [{ label: "Tasks" }];
+  }
+  if (pathname.startsWith("/reviews")) return [{ label: "Reviews" }];
+  if (pathname.startsWith("/analytics")) return [{ label: "Analytics" }];
+  if (pathname.startsWith("/repositories")) return [{ label: "Repositories" }];
+  if (pathname.startsWith("/settings")) return [{ label: "Settings" }];
+  return [];
+}
+
 export function Header({ onOpenCommand, isStreamActive = false }: HeaderProps) {
-  const { breadcrumbs } = useBreadcrumbs();
+  const pathname = usePathname();
+  const { breadcrumbs, initialBreadcrumbs } = useBreadcrumbs();
+  const isHydrated = React.useSyncExternalStore(
+    noopSubscribe,
+    () => true,
+    () => false
+  );
+
+  const routeBreadcrumbs = React.useMemo(
+    () => deriveRouteBreadcrumbs(pathname),
+    [pathname]
+  );
+
+  // During SSR & the client hydration pass, never read effect-mutated breadcrumbs
+  // so selective hydration cannot diverge between server HTML and client hydration.
+  const activeBreadcrumbs = isHydrated
+    ? breadcrumbs.length > 0
+      ? breadcrumbs
+      : routeBreadcrumbs
+    : initialBreadcrumbs.length > 0
+      ? initialBreadcrumbs
+      : routeBreadcrumbs;
 
   return (
     <header className="sticky top-0 z-20 flex h-14 w-full items-center justify-between border-b border-border bg-card/60 backdrop-blur px-6">
@@ -24,7 +64,7 @@ export function Header({ onOpenCommand, isStreamActive = false }: HeaderProps) {
         <Link href="/tasks" className="hover:text-foreground transition-colors">
           Console
         </Link>
-        {breadcrumbs.map((crumb, idx) => (
+        {activeBreadcrumbs.map((crumb, idx) => (
           <React.Fragment key={crumb.label + idx}>
             <ChevronRight className="h-3.5 w-3.5 text-muted-foreground/60 shrink-0" />
             {crumb.href ? (

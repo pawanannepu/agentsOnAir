@@ -369,6 +369,278 @@ describe("TasksPage View (AC-2, AC-6)", () => {
 
     vi.unstubAllGlobals();
   });
+
+  it("opens delete confirmation dialog and cancels without deleting task", () => {
+    render(
+      <BreadcrumbProvider>
+        <TasksView initialTasks={sampleTasks} />
+      </BreadcrumbProvider>
+    );
+
+    const deleteBtn = screen.getByRole("button", {
+      name: /Delete task fix\(db\): add partial unique index for soft deleted organizations/i,
+    });
+    fireEvent.click(deleteBtn);
+
+    expect(
+      screen.getByRole("heading", { name: /Delete Task/i })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/This removes the task from your workspace task list\./i)
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Cancel$/i }));
+    expect(
+      screen.queryByRole("heading", { name: /Delete Task/i })
+    ).not.toBeInTheDocument();
+    expect(
+      screen.getByText(
+        "fix(db): add partial unique index for soft deleted organizations"
+      )
+    ).toBeInTheDocument();
+  });
+
+  it("deletes a task via DELETE /api/v1/tasks/{id} and removes it from the list", async () => {
+    const targetId = "018f6c38-8921-7000-8000-000000000001";
+    const fetchMock = vi
+      .fn()
+      .mockImplementation((url: string, init?: RequestInit) => {
+        if (
+          url.endsWith(`/api/v1/tasks/${targetId}`) &&
+          init?.method === "DELETE"
+        ) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ task_id: targetId, status: "deleted" }),
+              { status: 200 }
+            )
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              items: [
+                {
+                  id: targetId,
+                  repo_full_name: "agentsOnAir/core",
+                  title: "feat(auth): integrate EdDSA",
+                  status: "in_progress",
+                  base_branch: "main",
+                  branch_name: "feat/self-hosted-auth",
+                  created_at: new Date().toISOString(),
+                  updated_at: new Date().toISOString(),
+                },
+              ],
+              total: 1,
+              limit: 100,
+              offset: 0,
+              counts: {},
+            }),
+            { status: 200 }
+          )
+        );
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <BreadcrumbProvider>
+        <TasksView canLoadFromApi getToken={async () => "tok"} />
+      </BreadcrumbProvider>
+    );
+
+    const taskLink = await screen.findByText("feat(auth): integrate EdDSA");
+    expect(taskLink).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /Delete task feat\(auth\): integrate EdDSA/i,
+      })
+    );
+    expect(
+      screen.getByText(
+        /This task is currently active and its execution will be cancelled\./i
+      )
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Delete Task$/i }));
+
+    await vi.waitFor(() => {
+      expect(toast.success).toHaveBeenCalledWith("Task deleted.");
+    });
+
+    expect(
+      screen.queryByText("feat(auth): integrate EdDSA")
+    ).not.toBeInTheDocument();
+    expect(
+      fetchMock.mock.calls.some(
+        ([u, opts]) =>
+          typeof u === "string" &&
+          u.endsWith(`/api/v1/tasks/${targetId}`) &&
+          (opts as RequestInit | undefined)?.method === "DELETE"
+      )
+    ).toBe(true);
+
+    vi.unstubAllGlobals();
+  });
+
+  it("shows error feedback when DELETE /api/v1/tasks/{id} fails", async () => {
+    const targetId = "018f6c38-8921-7000-8000-000000000002";
+    const fetchMock = vi
+      .fn()
+      .mockImplementation((url: string, init?: RequestInit) => {
+        if (
+          url.endsWith(`/api/v1/tasks/${targetId}`) &&
+          init?.method === "DELETE"
+        ) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ detail: "Delete failed." }), {
+              status: 500,
+            })
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              items: [
+                {
+                  id: targetId,
+                  repo_full_name: "agentsOnAir/core",
+                  title: "fix(db): keep on error",
+                  status: "completed",
+                  base_branch: "main",
+                  branch_name: "fix/db",
+                  created_at: new Date().toISOString(),
+                  updated_at: new Date().toISOString(),
+                },
+              ],
+              total: 1,
+              limit: 100,
+              offset: 0,
+              counts: {},
+            }),
+            { status: 200 }
+          )
+        );
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <BreadcrumbProvider>
+        <TasksView canLoadFromApi getToken={async () => "tok"} />
+      </BreadcrumbProvider>
+    );
+
+    expect(
+      await screen.findByText("fix(db): keep on error")
+    ).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /Delete task fix\(db\): keep on error/i,
+      })
+    );
+    fireEvent.click(screen.getByRole("button", { name: /^Delete Task$/i }));
+
+    await vi.waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith("Delete failed.");
+    });
+    expect(screen.getByRole("alert")).toHaveTextContent("Delete failed.");
+    expect(screen.getByText("fix(db): keep on error")).toBeInTheDocument();
+
+    vi.unstubAllGlobals();
+  });
+
+  it("allows re-running a failed task from the tasks list without recreating it", async () => {
+    const failedId = "018f6c38-8921-7000-8000-000000000777";
+    const doneId = "018f6c38-8921-7000-8000-000000000888";
+    const fetchMock = vi
+      .fn()
+      .mockImplementation((url: string, init?: RequestInit) => {
+        if (
+          url.endsWith(`/api/v1/tasks/${failedId}/rerun`) &&
+          init?.method === "POST"
+        ) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                id: failedId,
+                task_id: failedId,
+                status: "queued",
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              items: [
+                {
+                  id: failedId,
+                  repo_full_name: "agentsOnAir/core",
+                  title: "fix(navbar): retry failed issue",
+                  status: "failed",
+                  base_branch: "main",
+                  branch_name: "agentsonair/task-retry-1",
+                  created_at: new Date().toISOString(),
+                  updated_at: new Date().toISOString(),
+                },
+                {
+                  id: doneId,
+                  repo_full_name: "agentsOnAir/core",
+                  title: "chore: completed task",
+                  status: "completed",
+                  base_branch: "main",
+                  branch_name: "agentsonair/task-done-1",
+                  created_at: new Date().toISOString(),
+                  updated_at: new Date().toISOString(),
+                },
+              ],
+              total: 2,
+              limit: 100,
+              offset: 0,
+              counts: {},
+            }),
+            { status: 200 }
+          )
+        );
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <BreadcrumbProvider>
+        <TasksView canLoadFromApi getToken={async () => "tok"} />
+      </BreadcrumbProvider>
+    );
+
+    expect(
+      await screen.findByText("fix(navbar): retry failed issue")
+    ).toBeInTheDocument();
+
+    // Completed tasks must not show Re-run button
+    expect(
+      screen.queryByRole("button", {
+        name: /Re-run task chore: completed task/i,
+      })
+    ).not.toBeInTheDocument();
+
+    const rerunBtn = screen.getByRole("button", {
+      name: /Re-run task fix\(navbar\): retry failed issue/i,
+    });
+    fireEvent.click(rerunBtn);
+
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining(`/api/v1/tasks/${failedId}/rerun`),
+        expect.objectContaining({ method: "POST" })
+      );
+      expect(toast.success).toHaveBeenCalledWith(
+        'Re-queued "fix(navbar): retry failed issue" for execution.'
+      );
+    });
+
+    vi.unstubAllGlobals();
+  });
 });
 
 describe("TaskDetailClient View (AC-3, AC-4, AC-6)", () => {
@@ -406,6 +678,168 @@ describe("TaskDetailClient View (AC-3, AC-4, AC-6)", () => {
     expect(toast.error).toHaveBeenCalledWith(
       "Task execution aborted by operator."
     );
+  });
+
+  it("shows Re-run Task button on failed task detail and re-queues via API", async () => {
+    const failedTaskId = "018f6c38-8921-7000-8000-000000000999";
+    const fetchMock = vi
+      .fn()
+      .mockImplementation((url: string, init?: RequestInit) => {
+        if (
+          url.endsWith(`/api/v1/tasks/${failedTaskId}/rerun`) &&
+          init?.method === "POST"
+        ) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                id: failedTaskId,
+                task_id: failedTaskId,
+                status: "queued",
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        if (url.includes(`/api/v1/tasks/${failedTaskId}/transcript`)) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ terminal_log: "" }), { status: 200 })
+          );
+        }
+        if (url.endsWith(`/api/v1/tasks/${failedTaskId}`)) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                id: failedTaskId,
+                title: "Failed Task Detail",
+                repo_full_name: "pawan/demo",
+                branch_name: "agentsonair/task-fail",
+                status: "failed",
+                trigger_type: "manual_console",
+                runs: [{ failure_reason: "GitHub 422 error" }],
+                budget_summary: {
+                  task_cost_cents: 0,
+                  max_task_cost_cents: 0,
+                  tokens_used: 100,
+                },
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        return Promise.resolve(new Response("{}", { status: 200 }));
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <BreadcrumbProvider>
+        <TaskDetailClient
+          taskId={failedTaskId}
+          orgId="018f6c38-8921-7000-8000-000000000000"
+          getToken={async () => "tok"}
+        />
+      </BreadcrumbProvider>
+    );
+
+    const rerunBtn = await screen.findByRole("button", {
+      name: /Re-run Task/i,
+    });
+    fireEvent.click(rerunBtn);
+
+    await vi.waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        expect.stringContaining(`/api/v1/tasks/${failedTaskId}/rerun`),
+        expect.objectContaining({ method: "POST" })
+      );
+      expect(toast.success).toHaveBeenCalledWith(
+        "Task re-queued. Starting a fresh run..."
+      );
+    });
+
+    vi.unstubAllGlobals();
+  });
+
+  it("renders real Task Metadata (model, sandbox, elapsed) and formatted Halted error card without hardcoded placeholders", async () => {
+    const liveTaskId = "018f6c38-8921-7000-8000-000000001234";
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url.includes(`/api/v1/tasks/${liveTaskId}/transcript`)) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ terminal_log: "" }), { status: 200 })
+        );
+      }
+      if (url.endsWith(`/api/v1/tasks/${liveTaskId}`)) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              id: liveTaskId,
+              title: "docs: update design",
+              repo_full_name: "pawanannepu/Webly-App",
+              branch_name: "agentsonair/task-live-1",
+              status: "failed",
+              trigger_type: "manual_console",
+              sandbox_provider: "docker",
+              sandbox_id: "dkr_998877",
+              agent_provider: "openrouter",
+              agent_model: "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+              elapsed_seconds: 95,
+              runs: [
+                {
+                  failure_reason:
+                    'GitHub API returned 422 for /repos/pawanannepu/Webly-App/pulls: {"message":"Validation Failed","errors":[{"resource":"PullRequest","field":"head","code":"invalid"}]}',
+                },
+              ],
+              budget_summary: {
+                task_cost_cents: 0,
+                max_task_cost_cents: 0,
+                tokens_used: 53896,
+              },
+            }),
+            { status: 200 }
+          )
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <BreadcrumbProvider>
+        <TaskDetailClient
+          taskId={liveTaskId}
+          orgId="018f6c38-8921-7000-8000-000000000000"
+          getToken={async () => "tok"}
+        />
+      </BreadcrumbProvider>
+    );
+
+    expect(
+      await screen.findByText(
+        "openrouter / nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free"
+      )
+    ).toBeInTheDocument();
+    expect(screen.getByText("Docker (dkr_998877)")).toBeInTheDocument();
+    expect(screen.getByText("1m 35s")).toBeInTheDocument();
+    expect(
+      screen.getByText("Live Sandbox Terminal (Docker)")
+    ).toBeInTheDocument();
+
+    // Must not leak hardcoded placeholder values
+    expect(screen.queryByText("E2B (vm_01j982a)")).not.toBeInTheDocument();
+    expect(screen.queryByText("2m 14s")).not.toBeInTheDocument();
+    expect(screen.queryByText("claude-sonnet-4")).not.toBeInTheDocument();
+
+    // Responsive formatted Halted alert box
+    expect(screen.getByText("Execution Halted")).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        /Halted: GitHub API returned 422 for \/repos\/pawanannepu\/Webly-App\/pulls/i
+      )
+    ).toBeInTheDocument();
+    expect(screen.getByText(/"Validation Failed"/i)).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Copy error details/i })
+    ).toBeInTheDocument();
+
+    vi.unstubAllGlobals();
   });
 });
 
@@ -596,5 +1030,54 @@ describe("Console Shell Layout Components (AC-6)", () => {
     );
 
     expect(screen.getByTestId("test-content")).toBeInTheDocument();
+  });
+
+  it("renders custom sidebar slot without duplicating main children", () => {
+    render(
+      <ConsoleLayout sidebar={<aside data-testid="custom-sidebar">Nav</aside>}>
+        <div data-testid="single-child">Page Body</div>
+      </ConsoleLayout>
+    );
+
+    expect(screen.getByTestId("custom-sidebar")).toBeInTheDocument();
+    expect(screen.getAllByTestId("single-child")).toHaveLength(1);
+  });
+
+  it("hydrates ConsoleLayout and Header without breadcrumb SSR mismatch", async () => {
+    const { renderToString } = await import("react-dom/server");
+    const { hydrateRoot } = await import("react-dom/client");
+    const { useBreadcrumbs } =
+      await import("../src/components/layout/breadcrumb-context");
+
+    currentPathname = "/settings";
+    function ChildPage() {
+      useBreadcrumbs([{ label: "Settings" }]);
+      return <div>Settings Content</div>;
+    }
+
+    const element = (
+      <ConsoleLayout>
+        <ChildPage />
+      </ConsoleLayout>
+    );
+    const serverHtml = renderToString(element);
+    expect(serverHtml).toContain("Console");
+    expect(serverHtml).toContain("Settings");
+
+    const container = document.createElement("div");
+    container.innerHTML = serverHtml;
+    document.body.appendChild(container);
+
+    const recoverableErrors: unknown[] = [];
+    const root = hydrateRoot(container, element, {
+      onRecoverableError: (err) => {
+        recoverableErrors.push(err);
+      },
+    });
+    await new Promise((resolve) => setTimeout(resolve, 25));
+
+    expect(recoverableErrors).toHaveLength(0);
+    root.unmount();
+    container.remove();
   });
 });

@@ -116,10 +116,18 @@ def _load_overrides() -> dict[str, ModelRate]:
     return overrides
 
 
+def is_free_model_id(model: str | None) -> bool:
+    """Return True if a model identifier explicitly designates a $0/free variant."""
+    if not model:
+        return False
+    normalized = model.strip().lower()
+    return normalized.endswith(":free") or normalized == "openrouter/free"
+
+
 def get_model_rate(model: str) -> ModelRate:
     """Resolve model pricing rate, applying environment overrides then prefix match."""
     normalized = model.strip().lower()
-    if normalized.endswith(":free") or normalized == "openrouter/free":
+    if is_free_model_id(normalized):
         return ModelRate(input_cents_per_million=0, output_cents_per_million=0)
 
     candidates = [normalized]
@@ -148,14 +156,34 @@ def estimate_cost_cents(
     model: str,
     prompt_tokens: int,
     completion_tokens: int,
+    *,
+    provider_cost_usd: float | None = None,
+    requested_model: str | None = None,
+    is_free_model: bool = False,
 ) -> int:
-    """Compute ceiling integer cent cost (minimum 1 cent for any non-zero call)."""
+    """Compute integer cent cost from provider charge, free-model rules, or rates."""
+    if is_free_model_id(model) or is_free_model_id(requested_model):
+        return 0
+
+    if provider_cost_usd is not None:
+        if provider_cost_usd <= 0.0:
+            return 0
+        return max(1, math.ceil(provider_cost_usd * 100.0))
+
+    if is_free_model:
+        return 0
+
     safe_prompt = max(0, prompt_tokens)
     safe_completion = max(0, completion_tokens)
     if safe_prompt == 0 and safe_completion == 0:
         return 0
 
     rate = get_model_rate(model)
+    if rate == CONSERVATIVE_FALLBACK_RATE and requested_model:
+        req_rate = get_model_rate(requested_model)
+        if req_rate != CONSERVATIVE_FALLBACK_RATE:
+            rate = req_rate
+
     if rate.input_cents_per_million == 0 and rate.output_cents_per_million == 0:
         return 0
     raw_cents = (

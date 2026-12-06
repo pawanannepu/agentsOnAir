@@ -1,20 +1,68 @@
 "use client";
 
 import * as React from "react";
-import { useVirtualizer } from "@tanstack/react-virtual";
 import Ansi from "ansi-to-react";
-import { Search, Copy, Check, ArrowDown, Terminal } from "lucide-react";
+import {
+  Search,
+  Copy,
+  Check,
+  ArrowDown,
+  Terminal,
+  WrapText,
+  ChevronUp,
+} from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Button } from "./button";
 import { Input } from "./input";
 
 const MAX_RING_BUFFER_LINES = 10000;
+const INITIAL_VISIBLE_TAIL = 500;
+const LOAD_MORE_STEP = 500;
 
 function stripAnsi(text: string): string {
   return text.replace(
     /[\u001b\u009b][[()#;?]*(?:[0-9]{1,4}(?:;[0-9]{0,4})*)?[0-9A-ORZcf-nqry=><]/g,
     ""
   );
+}
+
+function getLineAccentClass(plainLine: string): string {
+  const trimmed = plainLine.trimStart();
+  if (
+    trimmed.startsWith("[worker:error]") ||
+    trimmed.startsWith("[guardrail:halt]") ||
+    trimmed.includes("Execution failed:") ||
+    trimmed.includes("Traceback")
+  ) {
+    return "border-l-rose-500/70 bg-rose-500/[0.06] text-rose-100";
+  }
+  if (
+    trimmed.startsWith("[task:complete]") ||
+    trimmed.startsWith("[baseline:pass]")
+  ) {
+    return "border-l-emerald-500/60 bg-emerald-500/[0.04]";
+  }
+  if (trimmed.startsWith("[task:rerun]")) {
+    return "border-l-cyan-400/70 bg-cyan-500/[0.05]";
+  }
+  if (
+    trimmed.startsWith("[agent:llm]") ||
+    trimmed.startsWith("[agent:reviewer]")
+  ) {
+    return "border-l-violet-400/40";
+  }
+  if (trimmed.startsWith("[tool:")) {
+    return "border-l-amber-400/40";
+  }
+  if (
+    trimmed.startsWith("[workspace:") ||
+    trimmed.startsWith("[sandbox:") ||
+    trimmed.startsWith("[baseline:") ||
+    trimmed.startsWith("[publish:")
+  ) {
+    return "border-l-sky-400/40";
+  }
+  return "border-l-transparent";
 }
 
 export interface TerminalViewerProps {
@@ -32,10 +80,13 @@ export function TerminalViewer({
 }: TerminalViewerProps) {
   const [searchQuery, setSearchQuery] = React.useState("");
   const [copied, setCopied] = React.useState(false);
+  const [wrapLines, setWrapLines] = React.useState(true);
   const [isPinned, setIsPinned] = React.useState(true);
   const [unreadCount, setUnreadCount] = React.useState(0);
+  const [tailLimit, setTailLimit] = React.useState(INITIAL_VISIBLE_TAIL);
 
   const parentRef = React.useRef<HTMLDivElement>(null);
+  const prevLogCountRef = React.useRef<number>(logs.length);
 
   // Apply ring buffer cap
   const cappedLogs = React.useMemo(() => {
@@ -58,15 +109,29 @@ export function TerminalViewer({
     return indices;
   }, [cappedLogs, searchQuery]);
 
-  const displayCount =
+  const totalMatchingCount =
     filteredIndices !== null ? filteredIndices.length : cappedLogs.length;
 
-  const rowVirtualizer = useVirtualizer({
-    count: displayCount,
-    getScrollElement: () => parentRef.current,
-    estimateSize: () => 22,
-    overscan: 20,
-  });
+  // Render rows in normal document flow so wrapped lines never overlap.
+  // For very large streams, window the tail while keeping a load-earlier control.
+  const visibleSlice = React.useMemo(() => {
+    if (filteredIndices !== null) {
+      const start = Math.max(0, filteredIndices.length - tailLimit);
+      return {
+        indices: filteredIndices.slice(start),
+        hiddenCount: start,
+      };
+    }
+    const start = Math.max(0, cappedLogs.length - tailLimit);
+    const indices: number[] = [];
+    for (let i = start; i < cappedLogs.length; i++) {
+      indices.push(i);
+    }
+    return {
+      indices,
+      hiddenCount: start,
+    };
+  }, [cappedLogs.length, filteredIndices, tailLimit]);
 
   // Track scroll position to engage or disengage auto scroll pin
   const handleScroll = React.useCallback(() => {
@@ -83,26 +148,46 @@ export function TerminalViewer({
     }
   }, [isPinned]);
 
-  // Auto scroll when new logs arrive and pinned
+  // Reset scroll & unread state cleanly when logs are cleared (e.g., on task re-run),
+  // and auto-scroll cleanly to bottom when new lines arrive while pinned.
   React.useEffect(() => {
-    if (isPinned && displayCount > 0) {
-      requestAnimationFrame(() => {
-        rowVirtualizer.scrollToIndex(displayCount - 1, { align: "end" });
-      });
-    } else if (!isPinned) {
-      setUnreadCount((prev) => prev + 1);
+    const prevCount = prevLogCountRef.current;
+    prevLogCountRef.current = cappedLogs.length;
+    const el = parentRef.current;
+
+    if (cappedLogs.length === 0 || cappedLogs.length < prevCount) {
+      setTailLimit(INITIAL_VISIBLE_TAIL);
+      setIsPinned(true);
+      setUnreadCount(0);
+      if (el) {
+        el.scrollTop = 0;
+      }
+      return;
     }
-  }, [cappedLogs.length, isPinned, displayCount, rowVirtualizer]);
+
+    const delta = Math.max(0, cappedLogs.length - prevCount);
+    if (delta === 0) return;
+
+    if (isPinned) {
+      requestAnimationFrame(() => {
+        if (parentRef.current) {
+          parentRef.current.scrollTop = parentRef.current.scrollHeight;
+        }
+      });
+    } else {
+      setUnreadCount((prev) => prev + delta);
+    }
+  }, [cappedLogs.length, isPinned]);
 
   const scrollToBottom = React.useCallback(() => {
     setIsPinned(true);
     setUnreadCount(0);
     requestAnimationFrame(() => {
-      if (displayCount > 0) {
-        rowVirtualizer.scrollToIndex(displayCount - 1, { align: "end" });
+      if (parentRef.current) {
+        parentRef.current.scrollTop = parentRef.current.scrollHeight;
       }
     });
-  }, [displayCount, rowVirtualizer]);
+  }, []);
 
   // Copy plain text to clipboard
   const handleCopy = React.useCallback(async () => {
@@ -118,26 +203,26 @@ export function TerminalViewer({
   return (
     <div
       className={cn(
-        "flex flex-col h-full rounded-xl border border-border bg-zinc-950 font-mono text-xs overflow-hidden shadow-sm",
+        "flex flex-col h-full min-w-0 rounded-xl border border-border bg-zinc-950 font-mono text-xs overflow-hidden shadow-sm",
         className
       )}
     >
-      {/* Header bar */}
-      <div className="flex items-center justify-between px-4 py-2.5 border-b border-border bg-zinc-900/60 backdrop-blur">
-        <div className="flex items-center gap-2">
-          <Terminal className="h-4 w-4 text-emerald-400" />
-          <span className="font-semibold text-zinc-200">{title}</span>
+      {/* Responsive Header Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2.5 border-b border-border bg-zinc-900/60 backdrop-blur">
+        <div className="flex items-center gap-2 min-w-0">
+          <Terminal className="h-4 w-4 text-emerald-400 shrink-0" />
+          <span className="font-semibold text-zinc-200 truncate">{title}</span>
           {isStreaming && (
-            <span className="flex items-center gap-1.5 text-[10px] text-emerald-400 font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20">
+            <span className="flex items-center gap-1.5 text-[10px] text-emerald-400 font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 shrink-0">
               <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
               Live
             </span>
           )}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           {/* Search bar */}
-          <div className="relative w-44 sm:w-60">
+          <div className="relative flex-1 sm:flex-none sm:w-52 md:w-60 min-w-[140px]">
             <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-zinc-500" />
             <Input
               type="text"
@@ -148,8 +233,30 @@ export function TerminalViewer({
             />
           </div>
 
+          {/* Line wrap toggle */}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => setWrapLines((v) => !v)}
+            aria-pressed={wrapLines}
+            className={cn(
+              "h-7 px-2 text-xs hover:bg-zinc-800",
+              wrapLines
+                ? "text-emerald-300 bg-emerald-500/10"
+                : "text-zinc-400 hover:text-zinc-100"
+            )}
+            title={wrapLines ? "Disable line wrapping" : "Wrap long lines"}
+          >
+            <WrapText className="h-3.5 w-3.5 sm:mr-1" />
+            <span className="hidden md:inline">
+              {wrapLines ? "Wrap" : "No Wrap"}
+            </span>
+          </Button>
+
           {/* Copy button */}
           <Button
+            type="button"
             variant="ghost"
             size="sm"
             onClick={handleCopy}
@@ -171,52 +278,58 @@ export function TerminalViewer({
         </div>
       </div>
 
-      {/* Terminal log canvas */}
+      {/* Scrollable Terminal Log Canvas (normal flow, zero overlapping lines) */}
       <div
         ref={parentRef}
         onScroll={handleScroll}
-        className="flex-1 overflow-auto p-3 text-zinc-300 relative select-text"
-        style={{ minHeight: "260px" }}
+        className="flex-1 overflow-auto py-2 text-zinc-300 relative select-text min-h-[260px]"
       >
-        {displayCount === 0 ? (
-          <div className="flex items-center justify-center h-full text-zinc-500 italic py-12">
+        {totalMatchingCount === 0 ? (
+          <div className="flex items-center justify-center h-full text-zinc-500 italic py-12 px-4 text-center">
             {searchQuery
               ? "No matching log lines found"
               : "Waiting for log stream..."}
           </div>
         ) : (
-          <div
-            style={{
-              height: `${rowVirtualizer.getTotalSize()}px`,
-              width: "100%",
-              position: "relative",
-            }}
-          >
-            {rowVirtualizer.getVirtualItems().map((virtualRow) => {
-              const originalIndex =
-                filteredIndices !== null
-                  ? filteredIndices[virtualRow.index]
-                  : virtualRow.index;
+          <div className="flex flex-col min-w-0">
+            {visibleSlice.hiddenCount > 0 && (
+              <div className="px-3 pb-2">
+                <button
+                  type="button"
+                  onClick={() => setTailLimit((prev) => prev + LOAD_MORE_STEP)}
+                  className="inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900/70 px-2.5 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800 transition-colors cursor-pointer"
+                >
+                  <ChevronUp className="h-3 w-3" />
+                  Load earlier lines ({visibleSlice.hiddenCount} hidden)
+                </button>
+              </div>
+            )}
+
+            {visibleSlice.indices.map((originalIndex) => {
               const rawLine = cappedLogs[originalIndex] || "";
+              const plain = stripAnsi(rawLine);
+              const accentClass = getLineAccentClass(plain);
 
               return (
                 <div
-                  key={virtualRow.index}
-                  style={{
-                    position: "absolute",
-                    top: 0,
-                    left: 0,
-                    width: "100%",
-                    height: `${virtualRow.size}px`,
-                    transform: `translateY(${virtualRow.start}px)`,
-                  }}
-                  className="flex items-start hover:bg-zinc-900/50 leading-relaxed font-mono whitespace-pre-wrap break-all"
+                  key={originalIndex}
+                  className={cn(
+                    "flex items-start gap-2 sm:gap-3 px-2 sm:px-3 py-[3px] border-l-2 hover:bg-zinc-900/60 transition-colors font-mono text-[11px] sm:text-xs leading-[1.55]",
+                    accentClass
+                  )}
                 >
-                  <span className="w-12 shrink-0 select-none text-right pr-4 text-zinc-600 text-[11px]">
+                  <span className="w-9 sm:w-11 shrink-0 select-none text-right tabular-nums text-zinc-600 text-[10px] sm:text-[11px] pt-[1px]">
                     {originalIndex + 1}
                   </span>
-                  <span className="flex-1">
-                    <Ansi>{rawLine}</Ansi>
+                  <span
+                    className={cn(
+                      "flex-1 min-w-0",
+                      wrapLines
+                        ? "whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+                        : "whitespace-pre"
+                    )}
+                  >
+                    {rawLine ? <Ansi>{rawLine}</Ansi> : " "}
                   </span>
                 </div>
               );
@@ -225,11 +338,11 @@ export function TerminalViewer({
         )}
 
         {/* Floating scroll to bottom button when unpinned */}
-        {!isPinned && (
+        {!isPinned && totalMatchingCount > 0 && (
           <button
             onClick={scrollToBottom}
             type="button"
-            className="absolute bottom-4 right-4 z-10 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 shadow-lg text-xs font-medium hover:bg-emerald-500/30 transition-all animate-bounce"
+            className="sticky bottom-3 float-right mr-3 z-10 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 shadow-lg text-xs font-medium hover:bg-emerald-500/30 transition-all"
           >
             <ArrowDown className="h-3.5 w-3.5" />
             <span>Scroll to bottom</span>
@@ -242,13 +355,15 @@ export function TerminalViewer({
         )}
       </div>
 
-      {/* Terminal footer info */}
-      <div className="px-4 py-1.5 border-t border-zinc-800 bg-zinc-900/40 flex justify-between text-[11px] text-zinc-500">
+      {/* Responsive Terminal Footer Info */}
+      <div className="px-3 sm:px-4 py-1.5 border-t border-zinc-800 bg-zinc-900/40 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
         <span>
-          Showing {displayCount} {displayCount === 1 ? "line" : "lines"}
+          {visibleSlice.hiddenCount > 0
+            ? `Showing ${visibleSlice.indices.length} of ${totalMatchingCount} lines`
+            : `Showing ${totalMatchingCount} ${totalMatchingCount === 1 ? "line" : "lines"}`}
           {filteredIndices !== null && ` (filtered from ${cappedLogs.length})`}
         </span>
-        <span className="flex items-center gap-2">
+        <span className="flex items-center gap-3">
           <span>Auto scroll: {isPinned ? "Locked" : "Paused"}</span>
           <span>
             Buffer: {cappedLogs.length}/{MAX_RING_BUFFER_LINES}

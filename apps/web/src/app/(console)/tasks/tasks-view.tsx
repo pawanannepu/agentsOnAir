@@ -2,11 +2,27 @@
 
 import * as React from "react";
 import Link from "next/link";
-import { PlusCircle, ArrowUpRight } from "lucide-react";
+import {
+  PlusCircle,
+  ArrowUpRight,
+  RotateCcw,
+  Trash2,
+  Loader2,
+  AlertCircle,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs";
+import { toast } from "@/components/ui/sonner";
 import {
   Table,
   TableBody,
@@ -53,6 +69,12 @@ export function TasksView({
   const [search, setSearch] = React.useState("");
   const [createOpen, setCreateOpen] = React.useState(defaultOpenCreate);
   const [reloadNonce, setReloadNonce] = React.useState(0);
+  const [taskToDelete, setTaskToDelete] = React.useState<TaskItem | null>(null);
+  const [isDeleting, setIsDeleting] = React.useState(false);
+  const [deleteError, setDeleteError] = React.useState<string | null>(null);
+  const [rerunningTaskId, setRerunningTaskId] = React.useState<string | null>(
+    null
+  );
 
   useBreadcrumbs([{ label: "Tasks" }]);
 
@@ -72,11 +94,12 @@ export function TasksView({
         );
         if (!res.ok) {
           if (active) {
-            setLoadError(
+            const msg =
               res.status === 403
                 ? "Organization access denied."
-                : res.message || `Failed to load tasks (${res.status}).`
-            );
+                : res.message || `Failed to load tasks (${res.status}).`;
+            setLoadError(msg);
+            toast.error(msg);
           }
           return;
         }
@@ -85,7 +108,9 @@ export function TasksView({
         }
       } catch {
         if (active) {
-          setLoadError("Unable to reach agent engine to load tasks.");
+          const msg = "Unable to reach agent engine to load tasks.";
+          setLoadError(msg);
+          toast.error(msg);
         }
       } finally {
         if (active) {
@@ -135,6 +160,88 @@ export function TasksView({
     tasks.length === 0 && filterTab === "all" && search === ""
       ? "No agent tasks yet. Connect a repository or create a task to get started."
       : "No agent tasks found matching your filter.";
+
+  const isTaskActive = (status: TaskStatus): boolean =>
+    status === "queued" ||
+    status === "running" ||
+    status === "in_progress" ||
+    status === "awaiting_input" ||
+    status === "awaiting_approval";
+
+  const canRerunTask = (status: TaskStatus): boolean =>
+    status === "failed" || status === "cancelled";
+
+  const handleRerunTask = async (task: TaskItem) => {
+    if (rerunningTaskId === task.id) {
+      return;
+    }
+    if (!canLoadFromApi) {
+      setTasks((prev) =>
+        prev.map((t) => (t.id === task.id ? { ...t, status: "queued" } : t))
+      );
+      toast.success(`Re-queued "${task.title}" for execution.`);
+      return;
+    }
+
+    setRerunningTaskId(task.id);
+    try {
+      const res = await agentFetchJson<{ task_id: string; status: string }>(
+        `/api/v1/tasks/${task.id}/rerun`,
+        { method: "POST", getToken }
+      );
+      if (!res.ok) {
+        toast.error(res.message || `Failed to re-run task (${res.status}).`);
+        return;
+      }
+      setTasks((prev) =>
+        prev.map((t) => (t.id === task.id ? { ...t, status: "queued" } : t))
+      );
+      toast.success(`Re-queued "${task.title}" for execution.`);
+      setReloadNonce((n) => n + 1);
+    } catch {
+      toast.error("Unable to reach agent engine to re-run task.");
+    } finally {
+      setRerunningTaskId((curr) => (curr === task.id ? null : curr));
+    }
+  };
+
+  const handleConfirmDelete = async () => {
+    if (!taskToDelete || isDeleting) {
+      return;
+    }
+    const targetId = taskToDelete.id;
+    if (!canLoadFromApi) {
+      setTasks((prev) => prev.filter((t) => t.id !== targetId));
+      setTaskToDelete(null);
+      setDeleteError(null);
+      toast.success("Task deleted.");
+      return;
+    }
+
+    setIsDeleting(true);
+    setDeleteError(null);
+    try {
+      const res = await agentFetchJson<{ task_id: string; status: string }>(
+        `/api/v1/tasks/${targetId}`,
+        { method: "DELETE", getToken }
+      );
+      if (!res.ok) {
+        const message = res.message || `Failed to delete task (${res.status}).`;
+        setDeleteError(message);
+        toast.error(message);
+        return;
+      }
+      setTasks((prev) => prev.filter((t) => t.id !== targetId));
+      setTaskToDelete(null);
+      toast.success("Task deleted.");
+    } catch {
+      const message = "Unable to reach agent engine to delete task.";
+      setDeleteError(message);
+      toast.error(message);
+    } finally {
+      setIsDeleting(false);
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -202,13 +309,16 @@ export function TasksView({
               <TableHead className="hidden lg:table-cell">Branch</TableHead>
               <TableHead className="hidden sm:table-cell">Duration</TableHead>
               <TableHead className="text-right">Created</TableHead>
+              <TableHead className="w-[96px] text-right">
+                <span className="sr-only">Actions</span>
+              </TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {isLoading ? (
               <TableRow>
                 <TableCell
-                  colSpan={6}
+                  colSpan={7}
                   className="h-32 text-center text-muted-foreground"
                 >
                   Loading agent tasks...
@@ -217,7 +327,7 @@ export function TasksView({
             ) : loadError ? (
               <TableRow>
                 <TableCell
-                  colSpan={6}
+                  colSpan={7}
                   className="h-32 text-center text-destructive text-xs"
                 >
                   {loadError}
@@ -226,7 +336,7 @@ export function TasksView({
             ) : filteredTasks.length === 0 ? (
               <TableRow>
                 <TableCell
-                  colSpan={6}
+                  colSpan={7}
                   className="h-32 text-center text-muted-foreground"
                 >
                   {emptyMessage}
@@ -236,7 +346,7 @@ export function TasksView({
               filteredTasks.map((task) => {
                 const badge = getTaskBadgeProps(task.status);
                 return (
-                  <TableRow key={task.id} className="group cursor-pointer">
+                  <TableRow key={task.id} className="group">
                     <TableCell>
                       <Badge variant={badge.variant} pulse={badge.pulse}>
                         {badge.label}
@@ -263,6 +373,48 @@ export function TasksView({
                     <TableCell className="text-right text-xs text-muted-foreground">
                       {task.createdAt}
                     </TableCell>
+                    <TableCell className="text-right">
+                      <div className="inline-flex items-center justify-end gap-1">
+                        {canRerunTask(task.status) && (
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="sm"
+                            disabled={rerunningTaskId === task.id}
+                            onClick={() => void handleRerunTask(task)}
+                            aria-label={`Re-run task ${task.title}`}
+                            title="Re-run task"
+                            className="h-7 w-7 p-0 text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/10"
+                          >
+                            {rerunningTaskId === task.id ? (
+                              <Loader2
+                                className="h-3.5 w-3.5 animate-spin"
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <RotateCcw
+                                className="h-3.5 w-3.5"
+                                aria-hidden="true"
+                              />
+                            )}
+                          </Button>
+                        )}
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="sm"
+                          onClick={() => {
+                            setDeleteError(null);
+                            setTaskToDelete(task);
+                          }}
+                          aria-label={`Delete task ${task.title}`}
+                          title="Delete task"
+                          className="h-7 w-7 p-0 text-muted-foreground hover:text-rose-400 hover:bg-rose-500/10"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                        </Button>
+                      </div>
+                    </TableCell>
                   </TableRow>
                 );
               })
@@ -279,6 +431,71 @@ export function TasksView({
         getToken={getToken}
         onTaskCreated={() => setReloadNonce((n) => n + 1)}
       />
+
+      <Dialog
+        open={taskToDelete !== null}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen && !isDeleting) {
+            setTaskToDelete(null);
+            setDeleteError(null);
+          }
+        }}
+      >
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Trash2 className="h-4 w-4 text-rose-400" aria-hidden="true" />
+              <span>Delete Task</span>
+            </DialogTitle>
+            <DialogDescription>
+              Are you sure you want to delete{" "}
+              <span className="font-medium text-foreground">
+                &ldquo;{taskToDelete?.title}&rdquo;
+              </span>
+              ? This removes the task from your workspace task list.
+              {taskToDelete && isTaskActive(taskToDelete.status)
+                ? " This task is currently active and its execution will be cancelled."
+                : ""}
+            </DialogDescription>
+          </DialogHeader>
+
+          {deleteError && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+            >
+              <AlertCircle className="h-4 w-4 shrink-0 mt-0.5" />
+              <span>{deleteError}</span>
+            </div>
+          )}
+
+          <DialogFooter className="gap-2 pt-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={isDeleting}
+              onClick={() => {
+                setTaskToDelete(null);
+                setDeleteError(null);
+              }}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="destructive"
+              size="sm"
+              disabled={isDeleting}
+              onClick={() => void handleConfirmDelete()}
+              className="gap-1.5"
+            >
+              {isDeleting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              <span>{isDeleting ? "Deleting..." : "Delete Task"}</span>
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

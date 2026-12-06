@@ -197,6 +197,9 @@ async def _build_autonomous_loop_use_case(
     from app.application.services.model_provider_resolver import (
         resolve_org_model_config,
     )
+    from app.application.services.sandbox_provider_resolver import (
+        resolve_org_sandbox_config,
+    )
     from app.application.use_cases.run_autonomous_loop import (
         RunAutonomousLoopUseCase,
     )
@@ -235,9 +238,15 @@ async def _build_autonomous_loop_use_case(
 
     org_repo = SqlAlchemyOrganizationRepository(db)
     org = await org_repo.get_by_id(org_id)
-    sandbox_provider = get_sandbox_provider(org.settings.get("sandbox_provider"))
     cred_repo = SqlAlchemyCredentialRepository(db)
+    sandbox_cfg = await resolve_org_sandbox_config(cred_repo, org)
+    sandbox_provider = get_sandbox_provider(sandbox_config=sandbox_cfg)
     model_cfg = await resolve_org_model_config(cred_repo, org)
+
+    configured_is_free = (
+        bool(org.settings.get("llm_model_is_free"))
+        and org.settings.get("llm_model") == model_cfg.model
+    )
 
     from app.application.services.github_token_resolver import resolve_org_github_pat
 
@@ -260,11 +269,13 @@ async def _build_autonomous_loop_use_case(
             api_key=model_cfg.api_key,
             model=model_cfg.model,
             provider=model_cfg.provider,
+            default_is_free=configured_is_free,
         ),
         reviewer_critic=ReviewerCriticAgent(
             api_key=model_cfg.api_key,
             model=model_cfg.model,
             provider=model_cfg.provider,
+            default_is_free=configured_is_free,
         ),
         event_streamer=get_event_streamer(),
         task_transcript_repo=SqlAlchemyTaskTranscriptRepository(db),
@@ -288,6 +299,119 @@ def _is_transient_connection_error(exc: BaseException) -> bool:
     )
 
 
+async def _record_terminal_worker_failure(
+    org_id: uuid.UUID,
+    task_id: uuid.UUID,
+    failure_msg: str,
+    streamer: EventStreamer,
+) -> None:
+    """Persist failed task/run state, terminate active sandboxes, and notify stream."""
+    now = datetime.now(UTC)
+
+    # Mark any active running workflow node as failed before writing terminal error.
+    try:
+        _text, stream_events, _total = await streamer.get_stream_transcript(task_id)
+        last_running_node: str | None = None
+        for ev in stream_events:
+            if ev.get("event_type") == "task.step":
+                ev_data = ev.get("data") or {}
+                node_name = ev_data.get("node")
+                if ev_data.get("status") == "running" and isinstance(node_name, str):
+                    last_running_node = node_name
+                elif (
+                    ev_data.get("status") in ("completed", "failed")
+                    and node_name == last_running_node
+                ):
+                    last_running_node = None
+        if last_running_node:
+            await streamer.append_event(
+                task_id,
+                "task.step",
+                {"node": last_running_node, "status": "failed"},
+            )
+    except Exception:
+        pass
+
+    await streamer.append_event(
+        task_id,
+        "task.log",
+        {
+            "stream": "stderr",
+            "chunk": f"[worker:error] Execution failed: {failure_msg}\n",
+        },
+    )
+    await streamer.append_event(
+        task_id,
+        "task.status",
+        {"status": "failed", "failure_reason": failure_msg},
+    )
+
+    async with async_session_factory() as err_db:
+        await err_db.execute(
+            update(TaskModel)
+            .where(
+                TaskModel.id == task_id,
+                TaskModel.org_id == org_id,
+                TaskModel.deleted_at.is_(None),
+            )
+            .values(status="failed", updated_at=now)
+        )
+        run_row = (
+            await err_db.execute(
+                select(TaskRunModel)
+                .where(
+                    TaskRunModel.task_id == task_id,
+                    TaskRunModel.org_id == org_id,
+                )
+                .order_by(TaskRunModel.run_number.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if run_row is not None:
+            sbx_row = (
+                await err_db.execute(
+                    select(SandboxRunModel).where(
+                        SandboxRunModel.task_run_id == run_row.id,
+                        SandboxRunModel.org_id == org_id,
+                    )
+                )
+            ).scalar_one_or_none()
+            if sbx_row is not None and sbx_row.status == "active":
+                sbx_row.status = "terminated"
+                sbx_row.terminated_at = now
+                sbx_row.updated_at = now
+                try:
+                    await get_sandbox_registry().terminate_if_present(
+                        sbx_row.sandbox_id
+                    )
+                except Exception:
+                    pass
+        if run_row is not None and run_row.status in ("pending", "queued", "running"):
+            run_row.status = "failed"
+            run_row.failure_reason = failure_msg
+            run_row.completed_at = now
+            run_row.updated_at = now
+            try:
+                from app.infrastructure.db.repositories.task_transcript_repository import (  # noqa: E501
+                    SqlAlchemyTaskTranscriptRepository,
+                )
+
+                t_text, t_events, t_lines = await streamer.get_stream_transcript(
+                    task_id
+                )
+                await SqlAlchemyTaskTranscriptRepository(err_db).create_or_update(
+                    org_id=org_id,
+                    task_id=task_id,
+                    task_run_id=run_row.id,
+                    terminal_log=gzip.compress(t_text.encode("utf-8")),
+                    events_json=t_events,
+                    total_lines=t_lines,
+                )
+            except Exception:
+                pass
+        await err_db.commit()
+
+
 async def execute_task_job(
     ctx: dict[str, Any],
     org_id_str: str,
@@ -308,6 +432,25 @@ async def execute_task_job(
                 completed = await use_case.execute(org_id=org_id, task_id=task_id)
                 await db.commit()
                 return {"task_id": str(completed.id), "status": completed.status}
+            except asyncio.CancelledError:
+                logger.warning("Task execution job cancelled/timed out for %s", task_id)
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
+                try:
+                    await asyncio.shield(
+                        _record_terminal_worker_failure(
+                            org_id,
+                            task_id,
+                            "Worker execution timed out or was cancelled before "
+                            "completion.",
+                            streamer,
+                        )
+                    )
+                except BaseException:
+                    pass
+                raise
             except Exception as exc:
                 last_exc = exc
                 try:
@@ -334,31 +477,7 @@ async def execute_task_job(
                 break
 
     assert last_exc is not None
-    async with async_session_factory() as err_db:
-        now = datetime.now(UTC)
-        await err_db.execute(
-            update(TaskModel)
-            .where(
-                TaskModel.id == task_id,
-                TaskModel.org_id == org_id,
-                TaskModel.deleted_at.is_(None),
-            )
-            .values(status="failed", updated_at=now)
-        )
-        await err_db.commit()
-    await streamer.append_event(
-        task_id,
-        "task.log",
-        {
-            "stream": "stderr",
-            "chunk": f"[worker:error] Execution failed: {last_exc}\n",
-        },
-    )
-    await streamer.append_event(
-        task_id,
-        "task.status",
-        {"status": "failed", "failure_reason": str(last_exc)},
-    )
+    await _record_terminal_worker_failure(org_id, task_id, str(last_exc), streamer)
     return {"task_id": str(task_id), "status": "failed"}
 
 
@@ -374,17 +493,44 @@ async def resume_task_job(
     org_id = uuid.UUID(org_id_str)
     task_id = uuid.UUID(task_id_str)
     intervention_id = uuid.UUID(intervention_id_str) if intervention_id_str else None
+    streamer = get_event_streamer()
 
     async with async_session_factory() as db:
-        use_case = await _build_autonomous_loop_use_case(db, org_id)
-        resumed = await use_case.resume(
-            org_id=org_id,
-            task_id=task_id,
-            response=response if response is not None else "",
-            intervention_id=intervention_id,
-        )
-        await db.commit()
-        return {"task_id": str(resumed.id), "status": resumed.status}
+        try:
+            use_case = await _build_autonomous_loop_use_case(db, org_id)
+            resumed = await use_case.resume(
+                org_id=org_id,
+                task_id=task_id,
+                response=response if response is not None else "",
+                intervention_id=intervention_id,
+            )
+            await db.commit()
+            return {"task_id": str(resumed.id), "status": resumed.status}
+        except asyncio.CancelledError:
+            try:
+                await db.rollback()
+            except Exception:
+                pass
+            try:
+                await asyncio.shield(
+                    _record_terminal_worker_failure(
+                        org_id,
+                        task_id,
+                        "Resumed task execution timed out or was cancelled.",
+                        streamer,
+                    )
+                )
+            except BaseException:
+                pass
+            raise
+        except Exception as exc:
+            try:
+                await db.rollback()
+            except Exception:
+                pass
+            logger.exception("Resume task job failed for %s: %s", task_id, exc)
+            await _record_terminal_worker_failure(org_id, task_id, str(exc), streamer)
+            return {"task_id": str(task_id), "status": "failed"}
 
 
 async def _run_git(cwd: str, *args: str) -> tuple[int, str]:
@@ -515,6 +661,31 @@ async def execute_pr_review_job(
                     )
                 await db.commit()
                 return {"review_id": str(completed.id), "status": completed.status}
+            except asyncio.CancelledError:
+                logger.warning("PR review job cancelled for review %s", review_id)
+                try:
+                    await db.rollback()
+                except Exception:
+                    pass
+
+                async def _mark_review_cancelled() -> None:
+                    async with async_session_factory() as err_db:
+                        try:
+                            pr_repo = SqlAlchemyPRReviewRepository(err_db)
+                            await pr_repo.update_status(
+                                review_id=review_id,
+                                status="failed",
+                                error_message=(
+                                    "PR review timed out or was cancelled "
+                                    "by the worker."
+                                ),
+                            )
+                            await err_db.commit()
+                        except Exception:
+                            await err_db.rollback()
+
+                await asyncio.shield(_mark_review_cancelled())
+                raise
             except Exception as exc:
                 last_exc = exc
                 try:
@@ -555,3 +726,5 @@ class WorkerSettings:
         interruption_timeout_watchdog,
     ]
     redis_settings = RedisSettings.from_dsn(settings.REDIS_URL)
+    # Allow tasks up to the 60-minute max guardrail timeout plus sandbox setup/cleanup
+    job_timeout = 3900

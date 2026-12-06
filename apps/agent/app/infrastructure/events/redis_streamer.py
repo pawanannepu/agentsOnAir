@@ -295,6 +295,18 @@ class InMemoryOrRedisEventStreamer(EventStreamer):
         terminal_log = "".join(terminal_chunks)
         return terminal_log, events_json, line_count
 
+    async def clear_stream(self, task_id: uuid.UUID | str) -> None:
+        """Delete all accumulated events for a task stream before a fresh run."""
+        str_task_id = str(task_id)
+        stream_key = f"task:{str_task_id}:stream"
+        self._streams.pop(str_task_id, None)
+        client = await self._get_client()
+        if client:
+            try:
+                await client.delete(stream_key)
+            except Exception as exc:
+                logger.warning("Redis delete failed for %s: %s", stream_key, exc)
+
 
 _default_streamer: InMemoryOrRedisEventStreamer | None = None
 

@@ -571,4 +571,49 @@ async def test_org_create_switch_invitations_rbac_last_admin_and_soft_delete(
     org_2_row = await db_session.get(OrganizationModel, org_2_id)
     assert org_2_row is not None
     assert org_2_row.deleted_at is not None
+
+    # 5. Manage multiple orgs by ID (update, delete, leave non-active & active)
+    org3_res = await client.post(
+        "/api/v1/organizations",
+        headers=admin_hdrs,
+        json={"name": "Gamma Ops", "slug": f"gamma-{suffix}"},
+    )
+    assert org3_res.status_code == 201
+    org_3_id = uuid.UUID(org3_res.json()["organization"]["id"])
+    admin_org3_tok = org3_res.json()["access_token"]
+
+    # Admin can rename org_1 directly by ID while org_3 is active
+    rename_res = await client.patch(
+        f"/api/v1/organizations/{org_1.id}",
+        headers={"Authorization": f"Bearer {admin_org3_tok}"},
+        json={"name": "Acme Platform Updated"},
+    )
+    assert rename_res.status_code == 200
+    assert rename_res.json()["organization"]["name"] == "Acme Platform Updated"
+
+    # Non-member cannot update org_3 by ID (403)
+    unauth_patch = await client.patch(
+        f"/api/v1/organizations/{org_3_id}",
+        headers={"Authorization": f"Bearer {invitee_org1_tok}"},
+        json={"name": "Hijacked"},
+    )
+    assert unauth_patch.status_code == 403
+
+    # Admin deletes active org_3 by ID and falls back to org_1
+    del3_res = await client.delete(
+        f"/api/v1/organizations/{org_3_id}",
+        headers={"Authorization": f"Bearer {admin_org3_tok}"},
+    )
+    assert del3_res.status_code == 200
+    assert del3_res.json()["status"] == "deleted"
+    assert del3_res.json()["active_org"]["id"] == str(org_1.id)
+
+    # Invitee can leave org_1 by ID (since admin is still an admin)
+    leave_res = await client.delete(
+        f"/api/v1/organizations/{org_1.id}/members/self",
+        headers={"Authorization": f"Bearer {invitee_org1_tok}"},
+    )
+    assert leave_res.status_code == 200
+    assert leave_res.json()["status"] == "removed"
+
     await add_test_member(db_session, org_id=org_1.id, role="org:member")

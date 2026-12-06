@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 import uuid
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
@@ -24,7 +25,7 @@ logger = logging.getLogger(__name__)
 
 async def _get_cached_analytics(cache_key: str) -> dict[str, Any] | None:
     ttl = settings.ANALYTICS_CACHE_TTL_SECONDS
-    if ttl <= 0 or not settings.REDIS_URL:
+    if ttl <= 0 or not settings.REDIS_URL or os.environ.get("PYTEST_CURRENT_TEST"):
         return None
     try:
         import redis.asyncio as aioredis
@@ -48,7 +49,7 @@ async def _get_cached_analytics(cache_key: str) -> dict[str, Any] | None:
 
 async def _set_cached_analytics(cache_key: str, payload: dict[str, Any]) -> None:
     ttl = settings.ANALYTICS_CACHE_TTL_SECONDS
-    if ttl <= 0 or not settings.REDIS_URL:
+    if ttl <= 0 or not settings.REDIS_URL or os.environ.get("PYTEST_CURRENT_TEST"):
         return
     try:
         import redis.asyncio as aioredis

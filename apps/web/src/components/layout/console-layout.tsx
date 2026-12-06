@@ -10,6 +10,7 @@ import type { SidebarOrgSummary, SidebarUserSummary } from "@/lib/auth-server";
 
 export interface ConsoleLayoutProps {
   children: React.ReactNode;
+  sidebar?: React.ReactNode;
   activeRunCount?: number;
   initialCollapsed?: boolean;
   initialUser?: SidebarUserSummary | null;
@@ -19,6 +20,7 @@ export interface ConsoleLayoutProps {
 
 export function ConsoleLayout({
   children,
+  sidebar,
   activeRunCount = 0,
   initialCollapsed = false,
   initialUser = null,
@@ -30,12 +32,7 @@ export function ConsoleLayout({
   return (
     <BreadcrumbProvider>
       <div className="flex min-h-screen bg-background text-foreground antialiased font-sans">
-        {/* Sidebar in Suspense boundary for usePathname() */}
-        <React.Suspense
-          fallback={
-            <aside className="w-60 border-r border-border bg-card/60" />
-          }
-        >
+        {sidebar ?? (
           <Sidebar
             activeRunCount={activeRunCount}
             initialCollapsed={initialCollapsed}
@@ -43,17 +40,11 @@ export function ConsoleLayout({
             initialActiveOrg={initialActiveOrg}
             initialOrgs={initialOrgs}
           />
-        </React.Suspense>
+        )}
 
         {/* Main Content Area */}
         <div className="flex-1 flex flex-col min-w-0">
-          <React.Suspense
-            fallback={
-              <header className="h-14 border-b border-border bg-card/60" />
-            }
-          >
-            <Header onOpenCommand={() => setCommandOpen(true)} />
-          </React.Suspense>
+          <Header onOpenCommand={() => setCommandOpen(true)} />
 
           <main className="flex-1 overflow-auto p-6 md:p-8">
             <div className="max-w-7xl mx-auto w-full">{children}</div>

@@ -9,11 +9,13 @@ export interface BreadcrumbItem {
 
 interface BreadcrumbContextType {
   breadcrumbs: BreadcrumbItem[];
+  initialBreadcrumbs: BreadcrumbItem[];
   setBreadcrumbs: React.Dispatch<React.SetStateAction<BreadcrumbItem[]>>;
 }
 
 const BreadcrumbContext = React.createContext<BreadcrumbContextType>({
   breadcrumbs: [],
+  initialBreadcrumbs: [],
   setBreadcrumbs: () => {},
 });
 
@@ -28,14 +30,17 @@ export function BreadcrumbProvider({
     React.useState<BreadcrumbItem[]>(initialBreadcrumbs);
 
   return (
-    <BreadcrumbContext.Provider value={{ breadcrumbs, setBreadcrumbs }}>
+    <BreadcrumbContext.Provider
+      value={{ breadcrumbs, initialBreadcrumbs, setBreadcrumbs }}
+    >
       {children}
     </BreadcrumbContext.Provider>
   );
 }
 
 export function useBreadcrumbs(items?: BreadcrumbItem[]) {
-  const { breadcrumbs, setBreadcrumbs } = React.useContext(BreadcrumbContext);
+  const { breadcrumbs, initialBreadcrumbs, setBreadcrumbs } =
+    React.useContext(BreadcrumbContext);
 
   const serialized = JSON.stringify(items || []);
 
@@ -58,5 +63,5 @@ export function useBreadcrumbs(items?: BreadcrumbItem[]) {
     }
   }, [serialized, setBreadcrumbs]);
 
-  return { breadcrumbs, setBreadcrumbs };
+  return { breadcrumbs, initialBreadcrumbs, setBreadcrumbs };
 }

@@ -9,6 +9,9 @@ export function Toaster({ ...props }: ToasterProps) {
   return (
     <Sonner
       theme="dark"
+      richColors
+      closeButton
+      position="bottom-right"
       className="toaster group"
       toastOptions={{
         classNames: {

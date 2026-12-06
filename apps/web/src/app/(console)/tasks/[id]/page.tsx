@@ -1,8 +1,7 @@
-import * as React from "react";
 import { requireConsoleOrg } from "@/lib/auth-server";
 import { TaskDetailClient } from "./task-detail-client";
 
-async function TaskDetailContent({
+export default async function TaskDetailPage({
   params,
 }: {
   params: Promise<{ id: string }>;
@@ -17,23 +16,5 @@ async function TaskDetailContent({
       orgId={session.orgId}
       isAdmin={session.isAdmin}
     />
-  );
-}
-
-export default function TaskDetailPage({
-  params,
-}: {
-  params: Promise<{ id: string }>;
-}) {
-  return (
-    <React.Suspense
-      fallback={
-        <div className="p-8 text-muted-foreground text-sm font-mono animate-pulse">
-          Loading sandbox task details...
-        </div>
-      }
-    >
-      <TaskDetailContent params={params} />
-    </React.Suspense>
   );
 }

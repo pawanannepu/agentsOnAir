@@ -52,18 +52,34 @@ export function Sidebar({
   const isCollapsed =
     userCollapsed !== null ? userCollapsed : isCookieCollapsed;
 
-  const [userOverride, setUserOverride] =
-    React.useState<SidebarUserSummary | null>(null);
-  const [activeOrgOverride, setActiveOrgOverride] =
-    React.useState<SidebarOrgSummary | null>(null);
-  const [orgsOverride, setOrgsOverride] = React.useState<
-    SidebarOrgSummary[] | null
-  >(null);
+  const baseUserKey = `${initialUser?.id ?? ""}:${initialUser?.username ?? ""}:${initialUser?.display_name ?? ""}`;
+  const baseOrgKey = `${initialActiveOrg?.id ?? ""}:${initialActiveOrg?.name ?? ""}:${initialActiveOrg?.slug ?? ""}:${initialOrgs
+    .map((o) => `${o.id}:${o.name}:${o.slug}:${o.role}`)
+    .join(",")}`;
+
+  const [userOverride, setUserOverride] = React.useState<{
+    baseKey: string;
+    user: SidebarUserSummary;
+  } | null>(null);
+  const [orgOverride, setOrgOverride] = React.useState<{
+    baseKey: string;
+    activeOrg: SidebarOrgSummary;
+    orgs: SidebarOrgSummary[];
+  } | null>(null);
   const [profileOpen, setProfileOpen] = React.useState(false);
 
-  const user = userOverride ?? initialUser;
-  const activeOrg = activeOrgOverride ?? initialActiveOrg;
-  const orgs = orgsOverride ?? initialOrgs;
+  const user =
+    userOverride && userOverride.baseKey === baseUserKey
+      ? userOverride.user
+      : initialUser;
+  const activeOrg =
+    orgOverride && orgOverride.baseKey === baseOrgKey
+      ? orgOverride.activeOrg
+      : initialActiveOrg;
+  const orgs =
+    orgOverride && orgOverride.baseKey === baseOrgKey
+      ? orgOverride.orgs
+      : initialOrgs;
 
   const toggleCollapse = () => {
     const nextState = !isCollapsed;
@@ -148,8 +164,11 @@ export function Sidebar({
           orgs={orgs}
           isCollapsed={isCollapsed}
           onOrgsChanged={(nextActive, nextOrgs) => {
-            setActiveOrgOverride(nextActive);
-            setOrgsOverride(nextOrgs);
+            setOrgOverride({
+              baseKey: baseOrgKey,
+              activeOrg: nextActive,
+              orgs: nextOrgs,
+            });
           }}
         />
       </div>
@@ -250,7 +269,9 @@ export function Sidebar({
         open={profileOpen}
         onOpenChange={setProfileOpen}
         initialUser={user}
-        onUserUpdated={(updated) => setUserOverride(updated)}
+        onUserUpdated={(updated) =>
+          setUserOverride({ baseKey: baseUserKey, user: updated })
+        }
       />
     </aside>
   );

@@ -764,7 +764,10 @@ export function OrgInvitationsPanel({
                     </Badge>
                   </div>
                   <div className="text-[11px] font-mono text-muted-foreground">
-                    Expires {new Date(inv.expires_at).toLocaleDateString()}
+                    Expires{" "}
+                    {new Date(inv.expires_at).toLocaleDateString("en-US", {
+                      timeZone: "UTC",
+                    })}
                   </div>
                 </div>
                 <Button

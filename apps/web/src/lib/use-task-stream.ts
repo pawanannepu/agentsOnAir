@@ -13,6 +13,12 @@ export interface StepEvent {
   payload?: Record<string, unknown>;
 }
 
+export interface SandboxMetaUpdate {
+  sandboxProvider?: string | null;
+  sandboxId?: string | null;
+  startedAt?: string | null;
+}
+
 export interface InterruptionState {
   prompt: string;
   options?: string[];
@@ -52,6 +58,7 @@ export interface UseTaskStreamOptions {
 export interface UseTaskStreamReturn {
   logs: string[];
   steps: StepEvent[];
+  sandboxMeta: SandboxMetaUpdate | null;
   interruption: InterruptionState | null;
   pendingApproval: PendingApprovalState | null;
   budgetSummary: BudgetSummaryState | null;
@@ -67,6 +74,8 @@ export interface UseTaskStreamReturn {
     failureReason?: string | null;
     logs?: string[];
     replaceLogs?: boolean;
+    steps?: StepEvent[];
+    replaceSteps?: boolean;
   }) => void;
   intervene: (message: string, actionType?: string) => Promise<boolean>;
   respond: (response: string, selectedOption?: string) => Promise<boolean>;
@@ -76,6 +85,7 @@ export interface UseTaskStreamReturn {
     note?: string
   ) => Promise<{ ok: boolean; error?: string }>;
   abort: (reason?: string) => Promise<boolean>;
+  rerun: () => Promise<{ ok: boolean; error?: string }>;
   connect: () => void;
   disconnect: () => void;
 }
@@ -117,6 +127,8 @@ export function useTaskStream({
   void _orgId;
   const [logs, setLogs] = React.useState<string[]>(initialLogs);
   const [steps, setSteps] = React.useState<StepEvent[]>([]);
+  const [sandboxMeta, setSandboxMeta] =
+    React.useState<SandboxMetaUpdate | null>(null);
   const [interruption, setInterruption] =
     React.useState<InterruptionState | null>(null);
   const [pendingApproval, setPendingApproval] =
@@ -129,6 +141,7 @@ export function useTaskStream({
   const [error, setError] = React.useState<string | null>(null);
 
   const [enabled, setEnabled] = React.useState<boolean>(autoConnect);
+  const [streamNonce, setStreamNonce] = React.useState<number>(0);
   const lastEventIdRef = React.useRef<string | null>(null);
 
   const baseUrl =
@@ -154,6 +167,8 @@ export function useTaskStream({
       failureReason?: string | null;
       logs?: string[];
       replaceLogs?: boolean;
+      steps?: StepEvent[];
+      replaceSteps?: boolean;
     }) => {
       if (snapshot.status) {
         setStatus(snapshot.status);
@@ -173,6 +188,11 @@ export function useTaskStream({
       if (snapshot.logs && snapshot.logs.length > 0) {
         setLogs((prev) =>
           snapshot.replaceLogs || prev.length === 0 ? snapshot.logs! : prev
+        );
+      }
+      if (snapshot.steps && snapshot.steps.length > 0) {
+        setSteps((prev) =>
+          snapshot.replaceSteps || prev.length === 0 ? snapshot.steps! : prev
         );
       }
     },
@@ -432,6 +452,21 @@ export function useTaskStream({
                 expiresAt,
               });
               setStatus("awaiting_input");
+            } else if (ev.event === "task.meta") {
+              setSandboxMeta({
+                sandboxProvider:
+                  typeof parsed.sandbox_provider === "string"
+                    ? parsed.sandbox_provider
+                    : null,
+                sandboxId:
+                  typeof parsed.sandbox_id === "string"
+                    ? parsed.sandbox_id
+                    : null,
+                startedAt:
+                  typeof parsed.started_at === "string"
+                    ? parsed.started_at
+                    : null,
+              });
             } else if (ev.event === "task.resumed") {
               setInterruption(null);
               setPendingApproval(null);
@@ -445,7 +480,9 @@ export function useTaskStream({
                   : typeof parsed.reason === "string"
                     ? parsed.reason
                     : null;
-              if (nextReason) {
+              if (nextStatus === "queued" || nextStatus === "in_progress") {
+                setFailureReason(null);
+              } else if (nextReason) {
                 setFailureReason(nextReason);
               }
               if (nextStatus) {
@@ -494,7 +531,7 @@ export function useTaskStream({
       controller.abort();
       setIsStreaming(false);
     };
-  }, [authToken, baseUrl, enabled, getToken, taskId]);
+  }, [authToken, baseUrl, enabled, getToken, streamNonce, taskId]);
 
   const fetchMutationWithAuthRetry = React.useCallback(
     async (path: string, body: unknown): Promise<Response> => {
@@ -652,9 +689,63 @@ export function useTaskStream({
     [fetchMutationWithAuthRetry, taskId]
   );
 
+  const rerun = React.useCallback(async (): Promise<{
+    ok: boolean;
+    error?: string;
+  }> => {
+    try {
+      const res = await fetchMutationWithAuthRetry(
+        `/api/v1/tasks/${taskId}/rerun`,
+        {}
+      );
+      if (res.status === 403 && typeof res.json === "function") {
+        try {
+          const detail = extractOrgForbiddenDetail(await res.json());
+          if (detail) dispatchOrgForbiddenEvent(detail);
+        } catch {
+          // Ignore non-JSON 403
+        }
+      }
+      if (!res.ok) {
+        const payload = (await res.json().catch(() => null)) as {
+          detail?: string;
+        } | null;
+        return {
+          ok: false,
+          error: payload?.detail || `Failed to re-run task (${res.status})`,
+        };
+      }
+
+      lastEventIdRef.current = null;
+      setLogs([]);
+      setSteps([]);
+      setSandboxMeta({
+        sandboxProvider: null,
+        sandboxId: null,
+        startedAt: null,
+      });
+      setStatus("queued");
+      setFailureReason(null);
+      setPendingApproval(null);
+      setInterruption(null);
+      setError(null);
+      setBudgetSummary((prev) =>
+        prev
+          ? { ...prev, taskCostCents: 0, tokensUsed: 0, partialDiff: null }
+          : null
+      );
+      setEnabled(true);
+      setStreamNonce((n) => n + 1);
+      return { ok: true };
+    } catch {
+      return { ok: false, error: "Unable to reach agent engine." };
+    }
+  }, [fetchMutationWithAuthRetry, taskId]);
+
   return {
     logs,
     steps,
+    sandboxMeta,
     interruption,
     pendingApproval,
     budgetSummary,
@@ -667,6 +758,7 @@ export function useTaskStream({
     respond,
     decideApproval,
     abort,
+    rerun,
     connect,
     disconnect,
   };

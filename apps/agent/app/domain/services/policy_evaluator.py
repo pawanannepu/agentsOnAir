@@ -5,7 +5,7 @@ import hashlib
 import json
 import posixpath
 import shlex
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 RISK_CATEGORIES: tuple[str, ...] = (
@@ -181,6 +181,97 @@ class PolicyEvaluator:
             network_egress_mode=str(merged["network_egress_mode"]),
             allowed_egress_domains=tuple(merged["allowed_egress_domains"]),
             large_diff_lines_threshold=int(merged["large_diff_lines_threshold"]),
+        )
+
+    @staticmethod
+    def apply_provider_budget(
+        policy: EffectiveGuardrailPolicy,
+        *,
+        org_settings: dict[str, Any] | None = None,
+        provider_budget_usd: float | None = None,
+    ) -> tuple[EffectiveGuardrailPolicy, str]:
+        """Bound runtime budget caps by active provider key budget and manual limit."""
+        settings_map = org_settings if isinstance(org_settings, dict) else {}
+
+        raw_manual = settings_map.get("llm_budget_usd")
+        manual_usd: float | None = (
+            float(raw_manual)
+            if isinstance(raw_manual, int | float)
+            and not isinstance(raw_manual, bool)
+            and float(raw_manual) >= 0.0
+            else None
+        )
+
+        cached_provider_usd: float | None = None
+        if provider_budget_usd is not None and provider_budget_usd >= 0.0:
+            cached_provider_usd = float(provider_budget_usd)
+        else:
+            active_provider = settings_map.get("llm_provider")
+            provider_budgets = settings_map.get("provider_budgets")
+            if (
+                isinstance(active_provider, str)
+                and isinstance(provider_budgets, dict)
+                and isinstance(provider_budgets.get(active_provider), dict)
+            ):
+                pmeta = provider_budgets[active_provider]
+                for field_name in (
+                    "effective_budget_limit_usd",
+                    "key_limit_usd",
+                    "detected_budget_usd",
+                ):
+                    candidate = pmeta.get(field_name)
+                    if (
+                        isinstance(candidate, int | float)
+                        and not isinstance(candidate, bool)
+                        and float(candidate) >= 0.0
+                    ):
+                        cached_provider_usd = float(candidate)
+                        break
+
+        if manual_usd is not None and cached_provider_usd is not None:
+            effective_usd: float | None = min(manual_usd, cached_provider_usd)
+            source = (
+                "manual_budget" if manual_usd <= cached_provider_usd else "provider_key"
+            )
+        elif manual_usd is not None:
+            effective_usd = manual_usd
+            source = "manual_budget"
+        elif cached_provider_usd is not None:
+            effective_usd = cached_provider_usd
+            source = "provider_key"
+        else:
+            return policy, "guardrail_default"
+
+        provider_cents = max(0, round(effective_usd * 100.0))
+        if provider_cents == 0:
+            return (
+                replace(
+                    policy,
+                    max_task_cost_cents=0,
+                    max_monthly_org_cost_cents=0,
+                ),
+                source,
+            )
+
+        raw_custom_monthly = settings_map.get("max_monthly_org_cost_cents")
+        has_custom_monthly = (
+            isinstance(raw_custom_monthly, int)
+            and not isinstance(raw_custom_monthly, bool)
+            and raw_custom_monthly != 10000
+        )
+        next_monthly = (
+            min(policy.max_monthly_org_cost_cents, provider_cents)
+            if has_custom_monthly
+            else provider_cents
+        )
+        next_task = min(policy.max_task_cost_cents, provider_cents)
+        return (
+            replace(
+                policy,
+                max_task_cost_cents=next_task,
+                max_monthly_org_cost_cents=next_monthly,
+            ),
+            source,
         )
 
     @staticmethod

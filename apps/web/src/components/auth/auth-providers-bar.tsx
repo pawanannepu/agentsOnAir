@@ -10,7 +10,7 @@ export interface AuthProvidersConfig {
   google_enabled: boolean;
 }
 
-export function useAuthProviders(): {
+export function useAuthProviders(enabled = true): {
   providers: AuthProvidersConfig;
   loading: boolean;
 } {
@@ -19,9 +19,12 @@ export function useAuthProviders(): {
     github_enabled: false,
     google_enabled: false,
   });
-  const [loading, setLoading] = React.useState(true);
+  const [loaded, setLoaded] = React.useState(false);
 
   React.useEffect(() => {
+    if (!enabled || loaded) {
+      return;
+    }
     let active = true;
     const load = async () => {
       try {
@@ -40,16 +43,16 @@ export function useAuthProviders(): {
       } catch {
         // Keep defaults if agent API is temporarily unreachable
       } finally {
-        if (active) setLoading(false);
+        if (active) setLoaded(true);
       }
     };
     void load();
     return () => {
       active = false;
     };
-  }, []);
+  }, [enabled, loaded]);
 
-  return { providers, loading };
+  return { providers, loading: enabled && !loaded };
 }
 
 export function extractAuthErrorMessage(

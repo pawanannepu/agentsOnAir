@@ -309,3 +309,219 @@ async def test_list_organization_provider_models_live(
     assert body["applied_budget_usd"] == 0.0
     assert [m["id"] for m in body["models"]] == ["qwen/qwen3-coder:free"]
     assert seen == [("openrouter", secret_key, 0.0)]
+
+
+@pytest.mark.asyncio
+async def test_openrouter_key_budget_sync_10_vs_100_and_zero_budget_free_nemotron(
+    client: AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Verify $10 key on $100 account shows $10 cap & $0 key + nemotron charges $0."""
+    from app.application.services.usage_tracker import UsageTracker
+    from app.core.pricing import estimate_cost_cents
+    from app.domain.services.policy_evaluator import EffectiveGuardrailPolicy
+    from app.infrastructure.db.repositories.usage_repository import (
+        SqlAlchemyUsageRepository,
+    )
+    from app.infrastructure.llm.client import LLMChatClient, ProviderKeyBudget
+
+    monkeypatch.setattr(settings, "OPENROUTER_API_KEY", None)
+    admin_u, org, _am, s_admin = await create_test_user_and_org(
+        db_session,
+        org_name="Key Budget Org",
+        org_slug=f"key-budget-{uuid.uuid4().hex[:8]}",
+        role="org:admin",
+    )
+    await db_session.commit()
+    admin_hdrs = _auth_headers(
+        org.id, user_id=admin_u.id, session_id=s_admin.id, org_role="org:admin"
+    )
+
+    # Case 1: $100 OpenRouter account credits with an API key capped at $10.00
+    current_budget = ProviderKeyBudget(
+        provider="openrouter",
+        key_limit_usd=10.0,
+        key_usage_usd=0.0,
+        key_remaining_usd=10.0,
+        account_credits_usd=100.0,
+        account_usage_usd=0.0,
+        account_remaining_usd=100.0,
+        detected_budget_usd=10.0,
+        effective_budget_limit_usd=10.0,
+        is_free_tier=False,
+    )
+
+    async def fake_fetch_key_budget(_self, *, provider: str, api_key: str):
+        return current_budget if provider == "openrouter" else None
+
+    monkeypatch.setattr(LLMChatClient, "fetch_key_budget", fake_fetch_key_budget)
+
+    save_res = await client.put(
+        "/api/v1/organizations/model-providers/openrouter",
+        headers=admin_hdrs,
+        json={"api_key": "sk-or-v1-ten-dollar-key", "set_active": True},
+    )
+    assert save_res.status_code == 200
+    save_body = save_res.json()
+    assert save_body["active_provider_budget"]["key_limit_usd"] == 10.0
+    assert save_body["active_provider_budget"]["account_credits_usd"] == 100.0
+
+    usage_res = await client.get("/api/v1/organizations/usage", headers=admin_hdrs)
+    assert usage_res.status_code == 200
+    usage_body = usage_res.json()
+    assert usage_body["max_monthly_org_cost_cents"] == 1000
+    assert usage_body["remaining_cents"] == 1000
+    assert usage_body["total_cost_cents"] == 0
+    assert usage_body["budget_source"] == "provider_key"
+    assert usage_body["provider_key_limit_usd"] == 10.0
+    assert usage_body["provider_account_credits_usd"] == 100.0
+
+    # Case 2: $0.00 API key budget + free NVIDIA Nemotron model
+    current_budget = ProviderKeyBudget(
+        provider="openrouter",
+        key_limit_usd=0.0,
+        key_usage_usd=0.0,
+        key_remaining_usd=0.0,
+        account_credits_usd=0.0,
+        account_usage_usd=0.0,
+        account_remaining_usd=0.0,
+        detected_budget_usd=0.0,
+        effective_budget_limit_usd=0.0,
+        is_free_tier=True,
+    )
+
+    usage_zero_res = await client.get("/api/v1/organizations/usage", headers=admin_hdrs)
+    assert usage_zero_res.status_code == 200
+    zero_body = usage_zero_res.json()
+    assert zero_body["max_monthly_org_cost_cents"] == 0
+    assert zero_body["max_task_cost_cents"] == 0
+    assert zero_body["total_cost_cents"] == 0
+    assert zero_body["remaining_cents"] == 0
+    assert zero_body["is_free_tier"] is True
+
+    # Verify free nvidia-nemotron model costs $0 even if response slug drops ':free'
+    assert (
+        estimate_cost_cents(
+            "nvidia/nemotron-3-nano-30b-a3b",
+            12000,
+            4000,
+            provider_cost_usd=0.0,
+            requested_model="nvidia/nemotron-3-nano-30b-a3b:free",
+        )
+        == 0
+    )
+    assert (
+        estimate_cost_cents(
+            "nvidia/nemotron-3-nano-30b-a3b",
+            12000,
+            4000,
+            requested_model="nvidia/nemotron-3-nano-30b-a3b:free",
+        )
+        == 0
+    )
+
+    # Verify UsageTracker permits $0 calls against $0 cap and blocks paid charges
+    from app.infrastructure.db.repositories.repository_repository import (
+        SqlAlchemyRepositoryRepository,
+    )
+    from app.infrastructure.db.repositories.task_repository import (
+        SqlAlchemyTaskRepository,
+    )
+    from app.infrastructure.db.repositories.task_run_repository import (
+        SqlAlchemyTaskRunRepository,
+    )
+
+    repo = await SqlAlchemyRepositoryRepository(db_session).create(
+        org_id=org.id,
+        github_repo_id=int(uuid.uuid4().int % 1_000_000_000),
+        github_installation_id=4242,
+        name="free-budget-repo",
+        full_name="budget/free-budget-repo",
+    )
+    task = await SqlAlchemyTaskRepository(db_session).create_task(
+        org_id=org.id,
+        repo_id=repo.id,
+        title="Run with free model",
+        description="Verify $0 budget shows $0.00 everywhere",
+        trigger_type="manual_console",
+        branch_name="feat/free-budget",
+    )
+    task_run = await SqlAlchemyTaskRunRepository(db_session).create_run(
+        org_id=org.id, task_id=task.id
+    )
+    await db_session.commit()
+
+    tracker = UsageTracker(SqlAlchemyUsageRepository(session=db_session))
+    zero_policy = EffectiveGuardrailPolicy(
+        max_task_cost_cents=0,
+        max_monthly_org_cost_cents=0,
+    )
+    assert await tracker.check_preflight(org.id, zero_policy, task_run=task_run) is None
+    record_res, halt = await tracker.record_call_and_check(
+        org_id=org.id,
+        provider="openrouter",
+        model="nvidia/nemotron-3-nano-30b-a3b",
+        operation_type="forge",
+        prompt_tokens=8000,
+        completion_tokens=2000,
+        policy=zero_policy,
+        task_id=task.id,
+        task_run=task_run,
+        provider_cost_usd=0.0,
+        requested_model="nvidia/nemotron-3-nano-30b-a3b:free",
+        is_free_model=True,
+    )
+    assert halt is None
+    assert record_res.org_month_cost_cents == 0
+    assert record_res.task_run_cost_cents == 0
+    await db_session.commit()
+
+    # Verify /api/v1/tasks/{task_id} also reports $0.00 / $0.00 instead of $5.00
+    task_detail_res = await client.get(f"/api/v1/tasks/{task.id}", headers=admin_hdrs)
+    assert task_detail_res.status_code == 200
+    detail_budget = task_detail_res.json()["budget_summary"]
+    assert detail_budget["task_cost_cents"] == 0
+    assert detail_budget["max_task_cost_cents"] == 0
+
+    _paid_res, paid_halt = await tracker.record_call_and_check(
+        org_id=org.id,
+        provider="openrouter",
+        model="openai/gpt-4o",
+        operation_type="forge",
+        prompt_tokens=1000,
+        completion_tokens=500,
+        policy=zero_policy,
+        task_id=task.id,
+        task_run=task_run,
+        provider_cost_usd=0.02,
+    )
+    assert paid_halt == "budget_exceeded"
+
+    # Even after prior monthly paid spend exists, free models must still run unblocked
+    free_rerun = await SqlAlchemyTaskRunRepository(db_session).create_run(
+        org_id=org.id, task_id=task.id
+    )
+    await db_session.commit()
+    assert (
+        await tracker.check_preflight(
+            org.id, zero_policy, task_run=free_rerun, is_free_model=True
+        )
+        is None
+    )
+    free_res_after_paid, free_halt = await tracker.record_call_and_check(
+        org_id=org.id,
+        provider="openrouter",
+        model="nvidia/nemotron-3-nano-30b-a3b:free",
+        operation_type="forge",
+        prompt_tokens=6000,
+        completion_tokens=1500,
+        policy=zero_policy,
+        task_id=task.id,
+        task_run=free_rerun,
+        provider_cost_usd=0.0,
+        requested_model="nvidia/nemotron-3-nano-30b-a3b:free",
+        is_free_model=True,
+    )
+    assert free_halt is None
+    assert free_res_after_paid.task_run_cost_cents == 0

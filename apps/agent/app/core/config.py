@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     PROJECT_NAME: str = "agentsOnAir Agent Engine"
     API_V1_STR: str = "/api/v1"
     DEBUG: bool = False
+    SQL_ECHO: bool = False
     ENVIRONMENT: str = "development"
     ALLOWED_ORIGINS: list[str] = [
         "http://localhost:3000",
@@ -110,7 +111,7 @@ class Settings(BaseSettings):
 
     # Redis telemetry and pubsub
     REDIS_URL: str = "redis://localhost:6379/0"
-    ANALYTICS_CACHE_TTL_SECONDS: int = 0
+    ANALYTICS_CACHE_TTL_SECONDS: int = 60
 
     @property
     def approval_timeout_seconds(self) -> int:

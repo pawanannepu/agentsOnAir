@@ -566,4 +566,213 @@ describe("AI Model Providers Settings UI", () => {
 
     vi.unstubAllGlobals();
   });
+
+  it("displays synced $10 key budget (on $100 account) and $0 free-tier key budget without hardcoded caps", async () => {
+    const fetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url.endsWith("/api/v1/organizations/model-providers")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              active_provider: "openrouter",
+              active_model: "nvidia/nemotron-3-nano-30b-a3b:free",
+              active_provider_budget: {
+                provider: "openrouter",
+                key_limit_usd: 10,
+                key_usage_usd: 0,
+                key_remaining_usd: 10,
+                account_credits_usd: 100,
+                account_usage_usd: 0,
+                account_remaining_usd: 100,
+                detected_budget_usd: 10,
+                effective_budget_limit_usd: 10,
+                is_free_tier: false,
+              },
+              providers: [
+                {
+                  provider: "openai",
+                  label: "OpenAI",
+                  configured: false,
+                  has_env_fallback: false,
+                },
+                {
+                  provider: "anthropic",
+                  label: "Anthropic",
+                  configured: false,
+                  has_env_fallback: false,
+                },
+                {
+                  provider: "openrouter",
+                  label: "OpenRouter",
+                  configured: true,
+                  has_env_fallback: false,
+                  key_version: 1,
+                  budget: {
+                    provider: "openrouter",
+                    key_limit_usd: 10,
+                    key_usage_usd: 0,
+                    key_remaining_usd: 10,
+                    account_credits_usd: 100,
+                    account_usage_usd: 0,
+                    account_remaining_usd: 100,
+                    detected_budget_usd: 10,
+                    effective_budget_limit_usd: 10,
+                    is_free_tier: false,
+                  },
+                },
+              ],
+            }),
+            { status: 200 }
+          )
+        );
+      }
+      if (
+        url.includes("/api/v1/organizations/model-providers/openrouter/models")
+      ) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              provider: "openrouter",
+              models: [
+                {
+                  id: "nvidia/nemotron-3-nano-30b-a3b:free",
+                  name: "NVIDIA: Nemotron 3 Nano (free)",
+                  is_free: true,
+                  input_cost_per_million_usd: 0,
+                  output_cost_per_million_usd: 0,
+                },
+              ],
+              total_models: 1,
+              detected_budget_usd: 0,
+              applied_budget_usd: 0,
+              is_free_tier: true,
+            }),
+            { status: 200 }
+          )
+        );
+      }
+      if (url.endsWith("/api/v1/organizations/usage")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              billing_month: "2026-12",
+              total_tokens: 15000,
+              total_cost_cents: 0,
+              max_monthly_org_cost_cents: 1000,
+              remaining_cents: 1000,
+              max_task_cost_cents: 500,
+              budget_source: "provider_key",
+              active_provider: "openrouter",
+              active_model: "nvidia/nemotron-3-nano-30b-a3b:free",
+              is_free_tier: false,
+              provider_key_limit_usd: 10,
+              provider_key_usage_usd: 0,
+              provider_key_remaining_usd: 10,
+              provider_account_credits_usd: 100,
+              provider_account_remaining_usd: 100,
+            }),
+            { status: 200 }
+          )
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({ items: [], settings: {}, organization: {} }),
+          {
+            status: 200,
+          }
+        )
+      );
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const { unmount } = render(
+      <BreadcrumbProvider>
+        <SettingsView canPersistToApi isAdmin getToken={async () => "tok"} />
+      </BreadcrumbProvider>
+    );
+
+    expect(
+      await screen.findByText(/\$0\.00 spent of \$10\.00 cap/i)
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Synced from openrouter Key/i)).toBeInTheDocument();
+    expect(
+      screen.getAllByText(/Key Budget: \$10\.00/i).length
+    ).toBeGreaterThanOrEqual(1);
+    expect(
+      screen.getAllByText(/Account Credits: \$100\.00 \/ \$100\.00/i).length
+    ).toBeGreaterThanOrEqual(1);
+
+    unmount();
+
+    // Now test $0.00 API key budget with free NVIDIA Nemotron model
+    const zeroFetchMock = vi.fn().mockImplementation((url: string) => {
+      if (url.endsWith("/api/v1/organizations/usage")) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              billing_month: "2026-12",
+              total_tokens: 24000,
+              total_cost_cents: 0,
+              max_monthly_org_cost_cents: 0,
+              remaining_cents: 0,
+              max_task_cost_cents: 0,
+              budget_source: "provider_key",
+              active_provider: "openrouter",
+              active_model: "nvidia/nemotron-3-nano-30b-a3b:free",
+              is_free_tier: true,
+              provider_key_limit_usd: 0,
+              provider_key_usage_usd: 0,
+              provider_key_remaining_usd: 0,
+            }),
+            { status: 200 }
+          )
+        );
+      }
+      return Promise.resolve(
+        new Response(
+          JSON.stringify({
+            active_provider: "openrouter",
+            active_model: "nvidia/nemotron-3-nano-30b-a3b:free",
+            providers: [
+              {
+                provider: "openrouter",
+                label: "OpenRouter",
+                configured: true,
+                has_env_fallback: false,
+                budget: {
+                  provider: "openrouter",
+                  key_limit_usd: 0,
+                  key_usage_usd: 0,
+                  key_remaining_usd: 0,
+                  detected_budget_usd: 0,
+                  effective_budget_limit_usd: 0,
+                  is_free_tier: true,
+                },
+              },
+            ],
+          }),
+          { status: 200 }
+        )
+      );
+    });
+    vi.stubGlobal("fetch", zeroFetchMock);
+
+    render(
+      <BreadcrumbProvider>
+        <SettingsView canPersistToApi isAdmin getToken={async () => "tok"} />
+      </BreadcrumbProvider>
+    );
+
+    expect(
+      await screen.findByText(/\$0\.00 spent of \$0\.00 cap/i)
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/Free Tier \(\$0\.00 Key Limit\)/i)
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(/24,000 tokens · \$0\.00 remaining/i)
+    ).toBeInTheDocument();
+
+    vi.unstubAllGlobals();
+  });
 });

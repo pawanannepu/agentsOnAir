@@ -103,11 +103,14 @@ export async function loadConsoleSidebarContext(): Promise<ConsoleSidebarContext
   }
 
   try {
-    const res = await fetch(`${getAgentServerUrl()}/api/v1/auth/me`, {
-      method: "GET",
-      headers: { Authorization: `Bearer ${accessToken}` },
-      cache: "no-store",
-    });
+    const res = await fetch(
+      `${getAgentServerUrl()}/api/v1/auth/me?include_security=false`,
+      {
+        method: "GET",
+        headers: { Authorization: `Bearer ${accessToken}` },
+        cache: "no-store",
+      }
+    );
     if (!res.ok) {
       return { user: null, activeOrg: null, orgs: [] };
     }

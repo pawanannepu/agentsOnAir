@@ -4,16 +4,71 @@ from __future__ import annotations
 
 import json
 import re
+import time
 from dataclasses import dataclass
 from typing import Any
 
 import httpx
 
 from app.core.config import settings
-from app.core.pricing import get_model_rate
+from app.core.pricing import get_model_rate, is_free_model_id
 from app.domain.exceptions import ExternalServiceError
 
 _JSON_FENCE_RE = re.compile(r"```(?:json)?\s*([\s\S]*?)```", re.IGNORECASE)
+_THINK_BLOCK_RE = re.compile(r"<think>[\s\S]*?</think>", re.IGNORECASE)
+_OPENROUTER_MODEL_PRICING_TTL_SECONDS = 600.0
+_OPENROUTER_MODEL_IS_FREE: dict[str, tuple[float, bool]] = {}
+
+
+def _record_openrouter_model_free_status(model_id: str, is_free: bool) -> None:
+    key = model_id.strip().lower()
+    if key:
+        _OPENROUTER_MODEL_IS_FREE[key] = (time.monotonic(), is_free)
+
+
+def is_cached_openrouter_free_model(*candidates: str | None) -> bool:
+    now = time.monotonic()
+    for candidate in candidates:
+        if not candidate:
+            continue
+        key = candidate.strip().lower()
+        entry = _OPENROUTER_MODEL_IS_FREE.get(key)
+        if entry is not None:
+            ts, is_free = entry
+            if now - ts <= _OPENROUTER_MODEL_PRICING_TTL_SECONDS and is_free:
+                return True
+    return False
+
+
+@dataclass(frozen=True, slots=True)
+class ProviderKeyBudget:
+    """Live provider key budget, usage, and account credit telemetry."""
+
+    provider: str
+    key_limit_usd: float | None = None
+    key_usage_usd: float | None = None
+    key_remaining_usd: float | None = None
+    account_credits_usd: float | None = None
+    account_usage_usd: float | None = None
+    account_remaining_usd: float | None = None
+    detected_budget_usd: float | None = None
+    effective_budget_limit_usd: float | None = None
+    is_free_tier: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize budget telemetry into a JSON-compatible dictionary."""
+        return {
+            "provider": self.provider,
+            "key_limit_usd": self.key_limit_usd,
+            "key_usage_usd": self.key_usage_usd,
+            "key_remaining_usd": self.key_remaining_usd,
+            "account_credits_usd": self.account_credits_usd,
+            "account_usage_usd": self.account_usage_usd,
+            "account_remaining_usd": self.account_remaining_usd,
+            "detected_budget_usd": self.detected_budget_usd,
+            "effective_budget_limit_usd": self.effective_budget_limit_usd,
+            "is_free_tier": self.is_free_tier,
+        }
 
 
 @dataclass(frozen=True, slots=True)
@@ -25,32 +80,68 @@ class LLMCompletionResult:
     completion_tokens: int
     model: str
     provider: str
+    requested_model: str | None = None
+    provider_cost_usd: float | None = None
+    is_free_model: bool = False
+
+
+def _scan_json_dicts(source: str) -> list[dict[str, Any]]:
+    decoder = json.JSONDecoder()
+    dicts: list[dict[str, Any]] = []
+    idx = 0
+    length = len(source)
+    while idx < length:
+        brace = source.find("{", idx)
+        if brace == -1:
+            break
+        try:
+            obj, end_idx = decoder.raw_decode(source, brace)
+            if isinstance(obj, dict):
+                dicts.append(obj)
+                idx = end_idx
+                continue
+        except json.JSONDecodeError:
+            pass
+        idx = brace + 1
+    return dicts
 
 
 def extract_json_object(raw_text: str) -> dict[str, Any] | None:
-    """Extract the first valid JSON object from raw or fenced LLM output."""
+    """Extract a JSON object from LLM output, ignoring <think> blocks and prose."""
     text = raw_text.strip()
     if not text:
         return None
 
-    candidates = [text]
-    for match in _JSON_FENCE_RE.finditer(text):
-        fenced = match.group(1).strip()
-        if fenced:
-            candidates.insert(0, fenced)
+    # Strip <think>...</think> reasoning sections (which may contain code with braces).
+    stripped_think = _THINK_BLOCK_RE.sub("", text).strip()
+    search_texts = [t for t in (stripped_think, text) if t]
 
-    first_brace = text.find("{")
-    last_brace = text.rfind("}")
-    if first_brace != -1 and last_brace > first_brace:
-        candidates.append(text[first_brace : last_brace + 1])
+    for src in search_texts:
+        for match in _JSON_FENCE_RE.finditer(src):
+            fenced = match.group(1).strip()
+            if fenced:
+                try:
+                    parsed = json.loads(fenced)
+                    if isinstance(parsed, dict):
+                        return parsed
+                except json.JSONDecodeError:
+                    for obj in _scan_json_dicts(fenced):
+                        return obj
 
-    for candidate in candidates:
+    for src in search_texts:
         try:
-            parsed = json.loads(candidate)
+            parsed = json.loads(src)
             if isinstance(parsed, dict):
                 return parsed
         except json.JSONDecodeError:
-            continue
+            pass
+
+        found = _scan_json_dicts(src)
+        if found:
+            for candidate in found:
+                if any(k in candidate for k in ("action", "findings", "summary")):
+                    return candidate
+            return found[0]
     return None
 
 
@@ -95,7 +186,7 @@ class LLMChatClient:
         messages: list[dict[str, str]],
         system_prompt: str | None = None,
         temperature: float = 0.2,
-        max_tokens: int = 4096,
+        max_tokens: int = 8192,
     ) -> LLMCompletionResult:
         """Send a chat completion request to the configured AI provider."""
         clean_key = api_key.strip()
@@ -171,12 +262,13 @@ class LLMChatClient:
         else:
             raise ExternalServiceError(f"Unsupported AI provider: {provider}")
 
+        budget_info: ProviderKeyBudget | None = None
         detected_budget_usd: float | None = None
         is_free_tier = False
         if provider == "openrouter":
-            detected_budget_usd, is_free_tier = await self._fetch_openrouter_key_budget(
-                headers
-            )
+            budget_info = await self._fetch_openrouter_key_budget_details(headers)
+            detected_budget_usd = budget_info.detected_budget_usd
+            is_free_tier = budget_info.is_free_tier
 
         try:
             resp = await self._get_json(url, headers)
@@ -204,6 +296,7 @@ class LLMChatClient:
                     else (budget_usd if budget_usd is not None else detected_budget_usd)
                 ),
                 "is_free_tier": is_free_tier,
+                "budget_details": budget_info.to_dict() if budget_info else None,
             }
 
         seen: set[str] = set()
@@ -251,6 +344,9 @@ class LLMChatClient:
                     rate.input_cents_per_million == 0
                     and rate.output_cents_per_million == 0
                 )
+
+            if provider == "openrouter":
+                _record_openrouter_model_free_status(model_id, is_free)
 
             all_models.append(
                 {
@@ -301,60 +397,164 @@ class LLMChatClient:
             "detected_budget_usd": detected_budget_usd,
             "applied_budget_usd": applied_budget_usd,
             "is_free_tier": is_free_tier,
+            "budget_details": budget_info.to_dict() if budget_info else None,
         }
+
+    async def fetch_key_budget(
+        self,
+        *,
+        provider: str,
+        api_key: str,
+    ) -> ProviderKeyBudget | None:
+        """Inspect provider key limits and credits when supported by provider API."""
+        clean_key = api_key.strip()
+        if not clean_key or provider != "openrouter":
+            return None
+        headers = {
+            "Authorization": f"Bearer {clean_key}",
+            "HTTP-Referer": settings.APP_BASE_URL,
+            "X-Title": settings.PROJECT_NAME,
+        }
+        return await self._fetch_openrouter_key_budget_details(headers)
 
     async def _fetch_openrouter_key_budget(
         self, headers: dict[str, str]
     ) -> tuple[float | None, bool]:
         """Inspect OpenRouter key/credits endpoints to detect $0 or capped budgets."""
+        details = await self._fetch_openrouter_key_budget_details(headers)
+        return details.detected_budget_usd, details.is_free_tier
+
+    async def _fetch_openrouter_key_budget_details(
+        self, headers: dict[str, str]
+    ) -> ProviderKeyBudget:
+        """Fetch key limit, key usage, and account credits from OpenRouter."""
+        is_free_tier = False
+        key_limit_usd: float | None = None
+        key_usage_usd: float | None = None
+        key_remaining_usd: float | None = None
+
         try:
             key_resp = await self._get_json("https://openrouter.ai/api/v1/key", headers)
+            if key_resp.status_code == 200:
+                body = key_resp.json()
+                data = body.get("data") if isinstance(body, dict) else None
+                if isinstance(data, dict):
+                    is_free_tier = bool(data.get("is_free_tier"))
+                    raw_limit = _to_float_or_none(data.get("limit"))
+                    raw_remaining = _to_float_or_none(data.get("limit_remaining"))
+                    raw_usage = _to_float_or_none(data.get("usage"))
+                    if raw_usage is not None and raw_usage >= 0.0:
+                        key_usage_usd = raw_usage
+                    if raw_limit is not None:
+                        key_limit_usd = max(0.0, raw_limit)
+                    if raw_remaining is not None:
+                        key_remaining_usd = max(0.0, raw_remaining)
+                    elif key_limit_usd is not None and key_usage_usd is not None:
+                        key_remaining_usd = max(0.0, key_limit_usd - key_usage_usd)
         except httpx.HTTPError:
-            return None, False
+            return ProviderKeyBudget(provider="openrouter")
 
-        is_free_tier = False
-        if key_resp.status_code == 200:
-            body = key_resp.json()
-            data = body.get("data") if isinstance(body, dict) else None
-            if isinstance(data, dict):
-                is_free_tier = bool(data.get("is_free_tier"))
-                limit = _to_float_or_none(data.get("limit"))
-                limit_remaining = _to_float_or_none(data.get("limit_remaining"))
-                if limit is not None and limit <= 0.0:
-                    return 0.0, is_free_tier
-                if limit_remaining is not None:
-                    return max(0.0, limit_remaining), is_free_tier
-                if is_free_tier:
-                    return 0.0, True
-
+        account_credits_usd: float | None = None
+        account_usage_usd: float | None = None
+        account_remaining_usd: float | None = None
         try:
             credits_resp = await self._get_json(
                 "https://openrouter.ai/api/v1/credits", headers
             )
+            if credits_resp.status_code == 200:
+                credits_body = credits_resp.json()
+                cdata = (
+                    credits_body.get("data") if isinstance(credits_body, dict) else None
+                )
+                if isinstance(cdata, dict):
+                    total_credits = _to_float_or_none(cdata.get("total_credits"))
+                    total_usage = _to_float_or_none(cdata.get("total_usage")) or 0.0
+                    if total_credits is not None:
+                        account_credits_usd = max(0.0, total_credits)
+                        account_usage_usd = max(0.0, total_usage)
+                        account_remaining_usd = max(0.0, total_credits - total_usage)
         except httpx.HTTPError:
-            return None, is_free_tier
+            pass
 
-        if credits_resp.status_code == 200:
-            credits_body = credits_resp.json()
-            cdata = credits_body.get("data") if isinstance(credits_body, dict) else None
-            if isinstance(cdata, dict):
-                total_credits = _to_float_or_none(cdata.get("total_credits"))
-                total_usage = _to_float_or_none(cdata.get("total_usage")) or 0.0
-                if total_credits is not None:
-                    remaining = max(0.0, total_credits - total_usage)
-                    return remaining, (is_free_tier or remaining <= 0.0)
+        if key_limit_usd is not None and key_limit_usd <= 0.0:
+            key_limit_usd = 0.0
+            key_remaining_usd = 0.0
+            detected_budget_usd: float | None = 0.0
+            effective_budget_limit_usd: float | None = 0.0
+        elif key_limit_usd is not None:
+            effective_budget_limit_usd = key_limit_usd
+            usable = (
+                key_remaining_usd if key_remaining_usd is not None else key_limit_usd
+            )
+            detected_budget_usd = (
+                min(usable, account_remaining_usd)
+                if account_remaining_usd is not None
+                else usable
+            )
+        elif key_remaining_usd is not None:
+            detected_budget_usd = (
+                min(key_remaining_usd, account_remaining_usd)
+                if account_remaining_usd is not None
+                else key_remaining_usd
+            )
+            effective_budget_limit_usd = (
+                account_credits_usd
+                if account_credits_usd is not None
+                else detected_budget_usd
+            )
+        elif account_remaining_usd is not None:
+            detected_budget_usd = account_remaining_usd
+            effective_budget_limit_usd = (
+                account_credits_usd
+                if account_credits_usd is not None
+                else account_remaining_usd
+            )
+        elif is_free_tier:
+            detected_budget_usd = 0.0
+            effective_budget_limit_usd = 0.0
+            key_remaining_usd = 0.0
+        else:
+            detected_budget_usd = None
+            effective_budget_limit_usd = None
 
-        return None, is_free_tier
+        resolved_free_tier = bool(
+            is_free_tier
+            or (
+                effective_budget_limit_usd is not None
+                and effective_budget_limit_usd <= 0.0
+            )
+            or (detected_budget_usd is not None and detected_budget_usd <= 0.0)
+        )
+
+        return ProviderKeyBudget(
+            provider="openrouter",
+            key_limit_usd=key_limit_usd,
+            key_usage_usd=key_usage_usd,
+            key_remaining_usd=key_remaining_usd,
+            account_credits_usd=account_credits_usd,
+            account_usage_usd=account_usage_usd,
+            account_remaining_usd=account_remaining_usd,
+            detected_budget_usd=detected_budget_usd,
+            effective_budget_limit_usd=effective_budget_limit_usd,
+            is_free_tier=resolved_free_tier,
+        )
 
     async def _get_json(
         self,
         url: str,
         headers: dict[str, str],
     ) -> httpx.Response:
-        if self._http_client is not None:
-            return await self._http_client.get(url, headers=headers)
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            return await client.get(url, headers=headers)
+        try:
+            if self._http_client is not None:
+                return await self._http_client.get(url, headers=headers)
+            async with httpx.AsyncClient(timeout=30.0) as client:
+                return await client.get(url, headers=headers)
+        except httpx.TimeoutException as exc:
+            raise ExternalServiceError(
+                f"LLM provider GET request timed out after 30s ({url})."
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise ExternalServiceError(f"LLM provider network error: {exc}") from exc
 
     async def _post_json(
         self,
@@ -362,10 +562,19 @@ class LLMChatClient:
         headers: dict[str, str],
         payload: dict[str, Any],
     ) -> httpx.Response:
-        if self._http_client is not None:
-            return await self._http_client.post(url, headers=headers, json=payload)
-        async with httpx.AsyncClient(timeout=90.0) as client:
-            return await client.post(url, headers=headers, json=payload)
+        try:
+            if self._http_client is not None:
+                return await self._http_client.post(url, headers=headers, json=payload)
+            async with httpx.AsyncClient(timeout=90.0) as client:
+                return await client.post(url, headers=headers, json=payload)
+        except httpx.TimeoutException as exc:
+            model_label = str(payload.get("model") or "model")
+            raise ExternalServiceError(
+                f"LLM provider timed out after 90s waiting on '{model_label}'. "
+                "The upstream model may be overloaded or rate-limited; please retry."
+            ) from exc
+        except httpx.HTTPError as exc:
+            raise ExternalServiceError(f"LLM provider network error: {exc}") from exc
 
     async def _call_openai_compatible(
         self,
@@ -402,6 +611,8 @@ class LLMChatClient:
             "temperature": temperature,
             "max_tokens": max_tokens,
         }
+        if provider == "openrouter":
+            payload["usage"] = {"include": True}
         resp = await self._post_json(url, headers, payload)
         if resp.status_code >= 400:
             err_detail = resp.text[:400]
@@ -427,7 +638,17 @@ class LLMChatClient:
         usage = data.get("usage") or {}
         prompt_tokens = int(usage.get("prompt_tokens") or 0)
         completion_tokens = int(usage.get("completion_tokens") or 0)
+        provider_cost_usd = _to_float_or_none(usage.get("cost"))
         actual_model = str(data.get("model") or model)
+        is_free = (
+            is_free_model_id(model)
+            or is_free_model_id(actual_model)
+            or (provider_cost_usd is not None and provider_cost_usd <= 0.0)
+            or (
+                provider == "openrouter"
+                and is_cached_openrouter_free_model(model, actual_model)
+            )
+        )
 
         return LLMCompletionResult(
             content=content,
@@ -435,6 +656,9 @@ class LLMChatClient:
             completion_tokens=completion_tokens,
             model=actual_model,
             provider=provider,
+            requested_model=model,
+            provider_cost_usd=provider_cost_usd,
+            is_free_model=is_free,
         )
 
     async def _call_anthropic(

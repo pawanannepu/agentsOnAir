@@ -106,6 +106,14 @@ class TaskRepository(Protocol):
         """Atomically transition a non-terminal task to cancelled."""
         ...
 
+    async def claim_rerun(
+        self,
+        org_id: uuid.UUID,
+        task_id: uuid.UUID,
+    ) -> Task:
+        """Atomically transition a failed or cancelled task back to queued."""
+        ...
+
     async def update_pr_details(
         self,
         org_id: uuid.UUID,

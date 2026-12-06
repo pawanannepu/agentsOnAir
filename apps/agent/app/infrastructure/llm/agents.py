@@ -14,6 +14,7 @@ from app.application.ports.model_gateway import (
 )
 from app.application.services.review_context_service import ReviewContextService
 from app.application.services.sandbox_workspace import SandboxWorkspace
+from app.core.pricing import is_free_model_id
 from app.domain.exceptions import ApprovalRequiredError, GuardrailBlockedError
 from app.infrastructure.llm.client import LLMChatClient, extract_json_object
 
@@ -79,13 +80,20 @@ class ForgeCoderAgent(ForgeAgent):
         model: str = "claude-sonnet-4",
         provider: str = "anthropic",
         llm_client: LLMChatClient | None = None,
-        max_steps: int = 10,
+        max_steps: int = 15,
+        default_is_free: bool = False,
     ) -> None:
         self._api_key = api_key
         self._model = model
         self._provider = provider
         self._llm_client = llm_client or LLMChatClient()
         self._max_steps = max_steps
+        self._default_is_free = default_is_free
+
+    @property
+    def is_free_model(self) -> bool:
+        """Return True when this agent runs on a free model tier."""
+        return bool(self._default_is_free or is_free_model_id(self._model))
 
     async def run_cycle(
         self,
@@ -178,6 +186,8 @@ class ForgeCoderAgent(ForgeAgent):
             model=model_name,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
+            requested_model=self._model,
+            is_free_model=self.is_free_model or is_free_model_id(model_name),
         )
 
     async def _run_llm_cycle(
@@ -223,10 +233,26 @@ class ForgeCoderAgent(ForgeAgent):
 
         total_prompt_tokens = 0
         total_completion_tokens = 0
+        total_provider_cost_usd = 0.0
+        saw_provider_cost = False
+        all_calls_free = True
+        saw_llm_call = False
         steps_taken = 0
         last_test_output = ""
         summary = f"Completed task: {title}"
         model_used = self._model
+        files_read: set[str] = set()
+        files_written: set[str] = set()
+        nudged_empty_finish = False
+
+        def _normalize_workspace_path(raw: object) -> str:
+            raw_str = str(raw or "").strip()
+            if not raw_str:
+                return ""
+            leading_slash = raw_str.startswith("/")
+            segments = [seg.strip() for seg in raw_str.split("/") if seg.strip()]
+            normalized = "/".join(segments)
+            return f"/{normalized}" if leading_slash else normalized
 
         await workspace.emit_log(
             f"\u001b[35m[agent:llm]\u001b[0m Starting {self._provider}/{self._model} "
@@ -241,8 +267,14 @@ class ForgeCoderAgent(ForgeAgent):
                 messages=messages,
                 system_prompt=_FORGE_SYSTEM_PROMPT,
             )
+            saw_llm_call = True
             total_prompt_tokens += completion.prompt_tokens
             total_completion_tokens += completion.completion_tokens
+            if completion.provider_cost_usd is not None:
+                saw_provider_cost = True
+                total_provider_cost_usd += max(0.0, completion.provider_cost_usd)
+            if not (completion.is_free_model or self._default_is_free):
+                all_calls_free = False
             model_used = completion.model or self._model
             messages.append({"role": "assistant", "content": completion.content})
 
@@ -253,7 +285,7 @@ class ForgeCoderAgent(ForgeAgent):
                         "role": "user",
                         "content": (
                             "Invalid response format. Reply with ONE valid JSON object "
-                            'containing an "action" field.'
+                            'containing an "action" field (and no prose outside JSON).'
                         ),
                     }
                 )
@@ -263,6 +295,25 @@ class ForgeCoderAgent(ForgeAgent):
             steps_taken += 1
 
             if action == "finish":
+                if (
+                    not files_written
+                    and not nudged_empty_finish
+                    and step < self._max_steps
+                ):
+                    current_diff = await workspace.get_diff()
+                    if not (current_diff or "").strip():
+                        nudged_empty_finish = True
+                        messages.append(
+                            {
+                                "role": "user",
+                                "content": (
+                                    "You called 'finish', but NO files were modified "
+                                    "(git diff is empty). Call 'write_file' to apply "
+                                    "the requested changes before calling 'finish'."
+                                ),
+                            }
+                        )
+                        continue
                 summary = str(parsed.get("summary") or summary)
                 await workspace.emit_log(
                     f"\u001b[32m[agent:llm]\u001b[0m Step {step}: finish — {summary}\n"
@@ -271,21 +322,39 @@ class ForgeCoderAgent(ForgeAgent):
 
             try:
                 if action == "read_file":
-                    path = str(parsed.get("path") or "")
-                    await workspace.emit_log(
-                        f"\u001b[35m[agent:llm]\u001b[0m Step {step}: "
-                        f"read_file {path}\n"
-                    )
-                    file_text = await workspace.read_file(path)
-                    observation = file_text[:12000]
+                    path = _normalize_workspace_path(parsed.get("path"))
+                    if path in files_read:
+                        await workspace.emit_log(
+                            f"\u001b[33m[agent:llm]\u001b[0m Step {step}: "
+                            f"read_file {path} (already read; nudging edit)\n"
+                        )
+                        observation = (
+                            f"You already read '{path}' earlier and it has NOT "
+                            "changed. Do NOT call read_file on it again. Call "
+                            "'write_file' to edit the code now, or inspect a "
+                            "different file."
+                        )
+                    else:
+                        await workspace.emit_log(
+                            f"\u001b[35m[agent:llm]\u001b[0m Step {step}: "
+                            f"read_file {path}\n"
+                        )
+                        file_text = await workspace.read_file(path)
+                        files_read.add(path)
+                        observation = (
+                            f"[File: {path} ({len(file_text)} chars)]\n"
+                            f"{file_text[:12000]}"
+                        )
                 elif action == "write_file":
-                    path = str(parsed.get("path") or "")
+                    path = _normalize_workspace_path(parsed.get("path"))
                     file_content = str(parsed.get("content") or "")
                     await workspace.emit_log(
                         f"\u001b[35m[agent:llm]\u001b[0m Step {step}: "
                         f"write_file {path}\n"
                     )
                     observation = await workspace.write_file(path, file_content)
+                    files_written.add(path)
+                    files_read.discard(path)
                 elif action == "run_command":
                     cmd = str(parsed.get("command") or "")
                     await workspace.emit_log(
@@ -325,6 +394,12 @@ class ForgeCoderAgent(ForgeAgent):
             except Exception as exc:
                 observation = f"Tool error: {exc}"
 
+            if step >= self._max_steps - 3 and not files_written:
+                observation = (
+                    f"{observation}\n\n[URGENT: Only {self._max_steps - step} "
+                    "step(s) remain and NO files have been edited yet. Call "
+                    "'write_file' now to make your edits, then 'finish'.]"
+                )
             messages.append({"role": "user", "content": observation})
 
         diff = await workspace.get_diff()
@@ -338,6 +413,9 @@ class ForgeCoderAgent(ForgeAgent):
             model=model_used,
             prompt_tokens=total_prompt_tokens,
             completion_tokens=total_completion_tokens,
+            requested_model=self._model,
+            provider_cost_usd=total_provider_cost_usd if saw_provider_cost else None,
+            is_free_model=(saw_llm_call and all_calls_free) or self.is_free_model,
         )
 
 
@@ -355,11 +433,18 @@ class ReviewerCriticAgent(ReviewerCritic):
         model: str = "claude-sonnet-4",
         provider: str = "anthropic",
         llm_client: LLMChatClient | None = None,
+        default_is_free: bool = False,
     ) -> None:
         self._api_key = api_key
         self._model = model
         self._provider = provider
         self._llm_client = llm_client or LLMChatClient()
+        self._default_is_free = default_is_free
+
+    @property
+    def is_free_model(self) -> bool:
+        """Return True when this critic runs on a free model tier."""
+        return bool(self._default_is_free or is_free_model_id(self._model))
 
     @staticmethod
     def build_custom_prompt_context(task_context: dict) -> str:
@@ -402,7 +487,9 @@ class ReviewerCriticAgent(ReviewerCritic):
         llm_summary: str | None = None
         llm_prompt_tokens: int | None = None
         llm_completion_tokens: int | None = None
+        llm_provider_cost_usd: float | None = None
         model_name = str(task_context.get("simulated_model") or self._model)
+        llm_is_free_model = self.is_free_model or is_free_model_id(model_name)
 
         if isinstance(task_context.get("simulated_findings"), list):
             raw_findings.extend(dict(f) for f in task_context["simulated_findings"])
@@ -418,33 +505,56 @@ class ReviewerCriticAgent(ReviewerCritic):
                 }
             )
         elif self._api_key and self._api_key.strip():
-            review_payload = {
-                "task_title": task_context.get("title", ""),
-                "task_description": task_context.get("description", ""),
-                "diff": diff[:20000],
-                "test_output": test_output[:6000],
-                "custom_review_context": custom_prompt,
-            }
-            completion = await self._llm_client.complete(
-                provider=self._provider,
-                model=self._model,
-                api_key=self._api_key,
-                messages=[
-                    {"role": "user", "content": json.dumps(review_payload, indent=2)}
-                ],
-                system_prompt=_REVIEWER_SYSTEM_PROMPT,
-            )
-            llm_prompt_tokens = completion.prompt_tokens
-            llm_completion_tokens = completion.completion_tokens
-            model_name = completion.model or model_name
-            parsed = extract_json_object(completion.content)
-            if parsed:
-                if isinstance(parsed.get("summary"), str):
-                    llm_summary = parsed["summary"]
-                if isinstance(parsed.get("findings"), list):
-                    for item in parsed["findings"]:
-                        if isinstance(item, dict):
-                            raw_findings.append(dict(item))
+            if not (diff or "").strip():
+                raw_findings.append(
+                    {
+                        "file_path": target_file,
+                        "line_number": 1,
+                        "severity": "major",
+                        "category": "bug",
+                        "message": (
+                            "No file modifications were produced in the workspace "
+                            "diff. Apply the requested edits with write_file before "
+                            "finishing."
+                        ),
+                        "suggested_fix": (
+                            "Modify the relevant repository file(s) using write_file."
+                        ),
+                    }
+                )
+            else:
+                review_payload = {
+                    "task_title": task_context.get("title", ""),
+                    "task_description": task_context.get("description", ""),
+                    "diff": diff[:20000],
+                    "test_output": test_output[:6000],
+                    "custom_review_context": custom_prompt,
+                }
+                completion = await self._llm_client.complete(
+                    provider=self._provider,
+                    model=self._model,
+                    api_key=self._api_key,
+                    messages=[
+                        {
+                            "role": "user",
+                            "content": json.dumps(review_payload, indent=2),
+                        }
+                    ],
+                    system_prompt=_REVIEWER_SYSTEM_PROMPT,
+                )
+                llm_prompt_tokens = completion.prompt_tokens
+                llm_completion_tokens = completion.completion_tokens
+                llm_provider_cost_usd = completion.provider_cost_usd
+                llm_is_free_model = llm_is_free_model or completion.is_free_model
+                model_name = completion.model or model_name
+                parsed = extract_json_object(completion.content)
+                if parsed:
+                    if isinstance(parsed.get("summary"), str):
+                        llm_summary = parsed["summary"]
+                    if isinstance(parsed.get("findings"), list):
+                        for item in parsed["findings"]:
+                            if isinstance(item, dict):
+                                raw_findings.append(dict(item))
         elif "FAIL" in test_output or "error" in test_output.lower():
             raw_findings.append(
                 {
@@ -548,4 +658,7 @@ class ReviewerCriticAgent(ReviewerCritic):
             model=model_name,
             prompt_tokens=prompt_tokens,
             completion_tokens=completion_tokens,
+            requested_model=self._model,
+            provider_cost_usd=llm_provider_cost_usd,
+            is_free_model=llm_is_free_model,
         )

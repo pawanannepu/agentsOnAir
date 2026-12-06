@@ -175,13 +175,27 @@ class GitHubService(GitHubGateway):
     ) -> str:
         if token.startswith("ghs_read_"):
             raise ValidationError("Write token required to push branch")
-        self._assert_branch_allowed(branch_name, protected_branches)
+        clean_branch = branch_name.strip()
+        clean_base = base_branch.strip()
+        if not clean_branch:
+            raise ValidationError("Target branch name cannot be empty.")
+        if clean_branch == clean_base:
+            raise ValidationError(
+                f"Target branch '{clean_branch}' must differ from "
+                f"base branch '{clean_base}'."
+            )
+        self._assert_branch_allowed(clean_branch, protected_branches)
 
         is_stub = token.startswith("ghs_write_")
-        if not is_stub and (changed_files or deleted_files):
+        if not is_stub:
+            if not changed_files and not deleted_files:
+                raise ValidationError(
+                    "Cannot push branch to GitHub when no files were "
+                    "modified or deleted."
+                )
             ref_resp = await self._request(
                 "GET",
-                f"/repos/{repo_full_name}/git/ref/heads/{base_branch}",
+                f"/repos/{repo_full_name}/git/ref/heads/{clean_base}",
                 token,
             )
             base_commit_sha = str(ref_resp.json()["object"]["sha"])
@@ -247,14 +261,14 @@ class GitHubService(GitHubGateway):
                     f"/repos/{repo_full_name}/git/refs",
                     token,
                     json_body={
-                        "ref": f"refs/heads/{branch_name}",
+                        "ref": f"refs/heads/{clean_branch}",
                         "sha": new_commit_sha,
                     },
                 )
             except ValidationError:
                 await self._request(
                     "PATCH",
-                    f"/repos/{repo_full_name}/git/refs/heads/{branch_name}",
+                    f"/repos/{repo_full_name}/git/refs/heads/{clean_branch}",
                     token,
                     json_body={"sha": new_commit_sha, "force": force},
                 )
@@ -263,7 +277,7 @@ class GitHubService(GitHubGateway):
 
         # Dev stub fallback
         content = (
-            f"{repo_full_name}:{branch_name}:{diff_text or ''}:{force}:{time.time()}"
+            f"{repo_full_name}:{clean_branch}:{diff_text or ''}:{force}:{time.time()}"
         )
         return hashlib.sha1(content.encode("utf-8")).hexdigest()
 
@@ -279,20 +293,39 @@ class GitHubService(GitHubGateway):
     ) -> dict[str, str | int]:
         if token.startswith("ghs_read_"):
             raise ValidationError("Write token required to create pull request")
-        self._assert_branch_allowed(head_branch, protected_branches)
+        clean_head = head_branch.strip()
+        clean_base = base_branch.strip()
+        self._assert_branch_allowed(clean_head, protected_branches)
 
         if not token.startswith("ghs_write_"):
-            resp = await self._request(
-                "POST",
-                f"/repos/{repo_full_name}/pulls",
-                token,
-                json_body={
-                    "title": title,
-                    "body": body,
-                    "head": head_branch,
-                    "base": base_branch,
-                },
-            )
+            try:
+                resp = await self._request(
+                    "POST",
+                    f"/repos/{repo_full_name}/pulls",
+                    token,
+                    json_body={
+                        "title": title,
+                        "body": body,
+                        "head": clean_head,
+                        "base": clean_base,
+                    },
+                )
+            except ValidationError as exc:
+                if "already exists" in exc.message.lower():
+                    owner = repo_full_name.split("/", 1)[0]
+                    existing_resp = await self._request(
+                        "GET",
+                        f"/repos/{repo_full_name}/pulls?state=open&head={owner}:{clean_head}",
+                        token,
+                    )
+                    existing_items = existing_resp.json()
+                    if isinstance(existing_items, list) and existing_items:
+                        first_pr = existing_items[0]
+                        return {
+                            "pr_url": str(first_pr["html_url"]),
+                            "pr_number": int(first_pr["number"]),
+                        }
+                raise
             data = resp.json()
             return {
                 "pr_url": str(data["html_url"]),

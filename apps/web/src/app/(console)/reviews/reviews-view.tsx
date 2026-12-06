@@ -552,7 +552,8 @@ export function ReviewsView({
                     </div>
                     <CardDescription className="text-xs font-mono">
                       Author: {detail.pr_author} · Model: {detail.model_name} ·
-                      Tokens: {detail.context_token_count.toLocaleString()}
+                      Tokens:{" "}
+                      {detail.context_token_count.toLocaleString("en-US")}
                     </CardDescription>
                   </CardHeader>
 

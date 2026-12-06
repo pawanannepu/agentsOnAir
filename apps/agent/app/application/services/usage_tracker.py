@@ -4,10 +4,17 @@ import uuid
 from datetime import UTC, datetime
 
 from app.application.ports.usage_repository import UsageRepository
-from app.core.pricing import estimate_cost_cents
+from app.core.pricing import estimate_cost_cents, is_free_model_id
 from app.domain.entities.task_run import TaskRun
 from app.domain.entities.usage import UsageRecordResult
 from app.domain.services.policy_evaluator import EffectiveGuardrailPolicy
+
+
+def _budget_reached(spent_cents: int, limit_cents: int) -> bool:
+    """Return True when spend exceeds a $0 cap or reaches a positive cap."""
+    if limit_cents <= 0:
+        return spent_cents > 0
+    return spent_cents >= limit_cents
 
 
 class UsageTracker:
@@ -43,24 +50,34 @@ class UsageTracker:
         policy: EffectiveGuardrailPolicy,
         task_run: TaskRun | None = None,
         now: datetime | None = None,
+        *,
+        is_free_model: bool = False,
+        model: str | None = None,
     ) -> str | None:
         """Check task cost, monthly org cost, and active runtime before an LLM call."""
+        effective_is_free = is_free_model or is_free_model_id(model)
         if task_run is not None:
             if self.get_remaining_active_seconds(task_run, policy, now=now) <= 0:
                 return "timeout_exceeded"
-            if task_run.estimated_cost_cents >= policy.max_task_cost_cents:
-                return "budget_exceeded"
-            _, run_cost_cents = await self._usage_repo.get_task_run_usage(
-                org_id, task_run.id
-            )
-            effective_run_cost = max(run_cost_cents, task_run.estimated_cost_cents)
-            if effective_run_cost >= policy.max_task_cost_cents:
-                return "budget_exceeded"
+            if not effective_is_free:
+                if _budget_reached(
+                    task_run.estimated_cost_cents, policy.max_task_cost_cents
+                ):
+                    return "budget_exceeded"
+                _, run_cost_cents = await self._usage_repo.get_task_run_usage(
+                    org_id, task_run.id
+                )
+                effective_run_cost = max(run_cost_cents, task_run.estimated_cost_cents)
+                if _budget_reached(effective_run_cost, policy.max_task_cost_cents):
+                    return "budget_exceeded"
 
-        month = self.current_billing_month(now)
-        monthly = await self._usage_repo.get_org_monthly_usage(org_id, month)
-        if monthly.total_cost_cents >= policy.max_monthly_org_cost_cents:
-            return "budget_exceeded"
+        if not effective_is_free:
+            month = self.current_billing_month(now)
+            monthly = await self._usage_repo.get_org_monthly_usage(org_id, month)
+            if _budget_reached(
+                monthly.total_cost_cents, policy.max_monthly_org_cost_cents
+            ):
+                return "budget_exceeded"
 
         return None
 
@@ -77,9 +94,24 @@ class UsageTracker:
         task_run: TaskRun | None = None,
         pr_review_id: uuid.UUID | None = None,
         now: datetime | None = None,
+        provider_cost_usd: float | None = None,
+        requested_model: str | None = None,
+        is_free_model: bool = False,
     ) -> tuple[UsageRecordResult, str | None]:
         """Record isolated usage and evaluate postflight budget/runtime caps."""
-        cost_cents = estimate_cost_cents(model, prompt_tokens, completion_tokens)
+        effective_is_free = (
+            is_free_model
+            or is_free_model_id(model)
+            or is_free_model_id(requested_model)
+        )
+        cost_cents = estimate_cost_cents(
+            model,
+            prompt_tokens,
+            completion_tokens,
+            provider_cost_usd=provider_cost_usd,
+            requested_model=requested_model,
+            is_free_model=effective_is_free,
+        )
         month = self.current_billing_month(now)
         result = await self._usage_repo.record_usage_isolated(
             org_id=org_id,
@@ -95,13 +127,19 @@ class UsageTracker:
             pr_review_id=pr_review_id,
         )
 
+        is_free_zero_cost = effective_is_free and cost_cents == 0
+
         if task_run is not None:
-            if result.task_run_cost_cents >= policy.max_task_cost_cents:
+            if not is_free_zero_cost and _budget_reached(
+                result.task_run_cost_cents, policy.max_task_cost_cents
+            ):
                 return result, "budget_exceeded"
             if self.get_remaining_active_seconds(task_run, policy, now=now) <= 0:
                 return result, "timeout_exceeded"
 
-        if result.org_month_cost_cents >= policy.max_monthly_org_cost_cents:
+        if not is_free_zero_cost and _budget_reached(
+            result.org_month_cost_cents, policy.max_monthly_org_cost_cents
+        ):
             return result, "budget_exceeded"
 
         return result, None

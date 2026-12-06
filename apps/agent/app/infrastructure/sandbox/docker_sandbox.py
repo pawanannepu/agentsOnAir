@@ -1,7 +1,9 @@
 """Docker sandbox provider running commands in isolated containers."""
 
 import asyncio
+import logging
 import os
+import posixpath
 import shutil
 import tempfile
 import time
@@ -13,12 +15,63 @@ from app.application.ports.sandbox import (
     SandboxProvider,
     SandboxSession,
 )
-from app.domain.exceptions import GuardrailBlockedError
+from app.domain.exceptions import ExternalServiceError, GuardrailBlockedError
 from app.infrastructure.sandbox.mock_sandbox import collect_workspace_diff
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_DOCKER_IMAGE = "node:22-bookworm"
+CONTAINER_WORKDIR = "/workspace"
+
+
+async def check_docker_daemon(image: str | None = None) -> tuple[bool, str]:
+    """Check whether the local Docker daemon is reachable and report status."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "docker",
+            "info",
+            "--format",
+            "{{.ServerVersion}}",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+    except FileNotFoundError:
+        return False, "Docker CLI binary is not installed or not on PATH."
+
+    try:
+        stdout_b, stderr_b = await asyncio.wait_for(proc.communicate(), timeout=8.0)
+    except TimeoutError:
+        return False, "Timed out checking local Docker daemon (`docker info`)."
+
+    if proc.returncode != 0:
+        err = stderr_b.decode("utf-8", errors="replace").strip()
+        return False, err or "Local Docker daemon is not running or unreachable."
+
+    version = stdout_b.decode("utf-8", errors="replace").strip() or "unknown"
+    target_image = (image or DEFAULT_DOCKER_IMAGE).strip() or DEFAULT_DOCKER_IMAGE
+    inspect_proc = await asyncio.create_subprocess_exec(
+        "docker",
+        "image",
+        "inspect",
+        target_image,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    _, _ = await inspect_proc.communicate()
+    if inspect_proc.returncode == 0:
+        return (
+            True,
+            f"Docker daemon v{version} online; image '{target_image}' cached locally.",
+        )
+    return (
+        True,
+        f"Docker daemon v{version} online; image '{target_image}' "
+        "will be pulled on first task.",
+    )
 
 
 class DockerSandboxSession(SandboxSession):
-    """Docker container sandbox session."""
+    """Docker container sandbox session with optional isolated container execution."""
 
     def __init__(
         self,
@@ -52,6 +105,10 @@ class DockerSandboxSession(SandboxSession):
         return "docker"
 
     @property
+    def container_name(self) -> str | None:
+        return self._container_name
+
+    @property
     def network_egress_mode(self) -> str:
         return self._network_egress_mode
 
@@ -71,7 +128,61 @@ class DockerSandboxSession(SandboxSession):
                 f"Path '{path}' escapes sandbox workspace",
                 reason="path_traversal_blocked",
             )
+        rel = os.path.relpath(candidate, root).replace("\\", "/")
+        normalized = posixpath.normpath(rel)
+        if normalized == ".git/config" or normalized.startswith(".git/"):
+            if normalized == ".git/config":
+                raise GuardrailBlockedError(
+                    "Modifying '.git/config' inside sandbox is blocked.",
+                    reason="protected_git_config",
+                )
         return candidate
+
+    async def _execute_in_container(
+        self,
+        command: str,
+        timeout_seconds: float,
+        env: dict[str, str] | None,
+    ) -> SandboxExecutionResult:
+        assert self._container_name is not None
+        exec_args = [
+            "docker",
+            "exec",
+            "-w",
+            CONTAINER_WORKDIR,
+            "-e",
+            "GIT_CONFIG_SYSTEM=/dev/null",
+        ]
+        if env:
+            for key, value in env.items():
+                if key == "GIT_CONFIG_SYSTEM":
+                    continue
+                exec_args.extend(["-e", f"{key}={value}"])
+        exec_args.extend([self._container_name, "sh", "-lc", command])
+
+        start = time.monotonic()
+        try:
+            process = await asyncio.create_subprocess_exec(
+                *exec_args,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.PIPE,
+            )
+            stdout_bytes, stderr_bytes = await asyncio.wait_for(
+                process.communicate(), timeout=float(timeout_seconds)
+            )
+            return SandboxExecutionResult(
+                exit_code=process.returncode or 0,
+                stdout=stdout_bytes.decode("utf-8", errors="replace"),
+                stderr=stderr_bytes.decode("utf-8", errors="replace"),
+                duration_seconds=time.monotonic() - start,
+            )
+        except TimeoutError:
+            return SandboxExecutionResult(
+                exit_code=124,
+                stdout="",
+                stderr=f"Command timed out after {timeout_seconds} seconds",
+                duration_seconds=time.monotonic() - start,
+            )
 
     async def execute_command(
         self,
@@ -81,6 +192,11 @@ class DockerSandboxSession(SandboxSession):
     ) -> SandboxExecutionResult:
         if not self._active:
             raise RuntimeError("Sandbox session has been terminated")
+
+        if self._container_name:
+            return await self._execute_in_container(
+                command, timeout_seconds=timeout_seconds, env=env
+            )
 
         full_env = os.environ.copy()
         full_env["GIT_CONFIG_SYSTEM"] = self._system_gitconfig
@@ -136,7 +252,7 @@ class DockerSandboxSession(SandboxSession):
         target_dir = self._resolve_workspace_path(directory)
         file_list: list[str] = []
         for root, _, files in os.walk(target_dir):
-            if ".git" in root:
+            if ".git" in root.split(os.sep):
                 continue
             for name in files:
                 rel = os.path.relpath(os.path.join(root, name), self._workspace_dir)
@@ -187,12 +303,44 @@ class DockerSandboxSession(SandboxSession):
     async def terminate(self) -> None:
         if self._active:
             self._active = False
+            if self._container_name:
+                try:
+                    proc = await asyncio.create_subprocess_exec(
+                        "docker",
+                        "rm",
+                        "-f",
+                        self._container_name,
+                        stdout=asyncio.subprocess.PIPE,
+                        stderr=asyncio.subprocess.PIPE,
+                    )
+                    await asyncio.wait_for(proc.communicate(), timeout=10.0)
+                except Exception:
+                    logger.warning(
+                        "Failed to remove Docker container %s during cleanup",
+                        self._container_name,
+                    )
             shutil.rmtree(self._workspace_dir, ignore_errors=True)
             shutil.rmtree(self._meta_dir, ignore_errors=True)
 
 
 class DockerSandboxProvider(SandboxProvider):
-    """Provisions Docker container sandboxes."""
+    """Provisions isolated Docker container sandboxes."""
+
+    def __init__(
+        self,
+        image: str = DEFAULT_DOCKER_IMAGE,
+        use_container: bool = False,
+    ) -> None:
+        self._image = (image or DEFAULT_DOCKER_IMAGE).strip() or DEFAULT_DOCKER_IMAGE
+        self._use_container = use_container
+
+    @property
+    def image(self) -> str:
+        return self._image
+
+    @property
+    def use_container(self) -> bool:
+        return self._use_container
 
     async def create_sandbox(
         self,
@@ -205,16 +353,76 @@ class DockerSandboxProvider(SandboxProvider):
     ) -> SandboxSession:
         sandbox_id = f"docker_{uuid.uuid4().hex[:12]}"
         temp_dir = tempfile.mkdtemp(prefix=f"aon_docker_{task_id.hex[:6]}_")
+        container_name: str | None = None
+
+        if self._use_container:
+            candidate_name = f"aon_sbx_{sandbox_id}"
+            try:
+                proc = await asyncio.create_subprocess_exec(
+                    "docker",
+                    "run",
+                    "-d",
+                    "--rm",
+                    "--name",
+                    candidate_name,
+                    "-w",
+                    CONTAINER_WORKDIR,
+                    "-v",
+                    f"{os.path.realpath(temp_dir)}:{CONTAINER_WORKDIR}",
+                    "--memory",
+                    f"{memory_limit_mb}m",
+                    "--pids-limit",
+                    "256",
+                    "--cap-drop",
+                    "ALL",
+                    "--security-opt",
+                    "no-new-privileges:true",
+                    "-e",
+                    "GIT_CONFIG_SYSTEM=/dev/null",
+                    self._image,
+                    "sleep",
+                    "infinity",
+                    stdout=asyncio.subprocess.PIPE,
+                    stderr=asyncio.subprocess.PIPE,
+                )
+            except FileNotFoundError as exc:
+                shutil.rmtree(temp_dir, ignore_errors=True)
+                raise ExternalServiceError(
+                    "Local Docker CLI is not installed. Install Docker Desktop/Engine "
+                    "or configure an External Provider in Settings."
+                ) from exc
+
+            stdout_b, stderr_b = await proc.communicate()
+            if proc.returncode != 0:
+                shutil.rmtree(temp_dir, ignore_errors=True)
+                err = stderr_b.decode("utf-8", errors="replace").strip()
+                out = stdout_b.decode("utf-8", errors="replace").strip()
+                detail = (
+                    err or out or f"docker run exited with status {proc.returncode}"
+                )
+                raise ExternalServiceError(
+                    f"Failed to start local Docker sandbox ({self._image}): {detail}"
+                )
+            container_name = candidate_name
 
         session = DockerSandboxSession(
             sandbox_id,
             temp_dir,
+            container_name=container_name,
             timeout_seconds=timeout_seconds,
             network_egress_mode=network_egress_mode,
             allowed_egress_domains=allowed_egress_domains,
         )
-        await session.execute_command("git init")
-        await session.execute_command("git config user.name 'agentsonair[bot]'")
-        await session.execute_command("git config user.email 'bot@agentsonair.dev'")
+        try:
+            if container_name:
+                await session.execute_command(
+                    f"git config --global --add safe.directory {CONTAINER_WORKDIR}"
+                )
+            await session.execute_command("git init")
+            await session.execute_command("git config user.name 'agentsonair[bot]'")
+            await session.execute_command("git config user.email 'bot@agentsonair.dev'")
+        except Exception:
+            await session.terminate()
+            raise
 
         return session

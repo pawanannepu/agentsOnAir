@@ -4,6 +4,7 @@ import {
   act,
   waitFor,
   fireEvent,
+  within,
 } from "@testing-library/react";
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
 import * as React from "react";
@@ -307,9 +308,170 @@ describe("Self-Hosted Authentication, Route Protection & Recovery UI", () => {
     );
 
     expect(screen.getByRole("tab", { name: "General" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("tab", { name: "Organizations" })
+    ).toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Members" })).toBeInTheDocument();
     expect(
       screen.getByRole("tab", { name: "Invitations" })
     ).toBeInTheDocument();
+  });
+
+  it("SettingsView supports '+ Add Organization' and managing multiple organizations in place", async () => {
+    const orgsState = [
+      {
+        id: "org-1",
+        name: "Acme Core",
+        slug: "acme-core",
+        role: "org:admin" as const,
+      },
+      {
+        id: "org-2",
+        name: "Beta Labs",
+        slug: "beta-labs",
+        role: "org:admin" as const,
+      },
+    ];
+
+    const fetchMock = vi
+      .fn()
+      .mockImplementation((url: string, init?: RequestInit) => {
+        if (url === "/api/auth/organizations" && init?.method === "POST") {
+          const created = {
+            id: "org-3",
+            name: "Platform Ops",
+            slug: "platform-ops",
+            role: "org:admin" as const,
+          };
+          orgsState.push(created);
+          return Promise.resolve(
+            new Response(JSON.stringify({ organization: created }), {
+              status: 201,
+            })
+          );
+        }
+        if (url === "/api/auth/organizations") {
+          return Promise.resolve(
+            new Response(JSON.stringify({ organizations: orgsState }), {
+              status: 200,
+            })
+          );
+        }
+        if (url === "/api/auth/organizations/switch") {
+          return Promise.resolve(
+            new Response(JSON.stringify({ organization: orgsState[1] }), {
+              status: 200,
+            })
+          );
+        }
+        if (
+          url === "/api/auth/organizations/org-2" &&
+          init?.method === "PATCH"
+        ) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                organization: {
+                  id: "org-2",
+                  name: "Beta Studio",
+                  slug: "beta-studio",
+                  role: "org:admin",
+                },
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        if (
+          url === "/api/auth/organizations/org-2" &&
+          init?.method === "DELETE"
+        ) {
+          return Promise.resolve(
+            new Response(JSON.stringify({ status: "deleted" }), {
+              status: 200,
+            })
+          );
+        }
+        return Promise.resolve(
+          new Response(JSON.stringify({}), { status: 200 })
+        );
+      });
+    vi.stubGlobal("fetch", fetchMock);
+
+    render(
+      <BreadcrumbProvider>
+        <SettingsView
+          canPersistToApi
+          isAdmin={true}
+          activeOrgId="org-1"
+          getToken={async () => "tok"}
+        />
+      </BreadcrumbProvider>
+    );
+
+    // Header "+ Add Organization" button opens dialog and creates a new org
+    const addOrgBtn = screen.getByRole("button", {
+      name: /\+ Add Organization/i,
+    });
+    fireEvent.click(addOrgBtn);
+
+    const dialog = screen.getByRole("dialog");
+    fireEvent.change(within(dialog).getByLabelText(/Organization name/i), {
+      target: { value: "Platform Ops" },
+    });
+    fireEvent.change(within(dialog).getByLabelText(/Workspace slug/i), {
+      target: { value: "platform-ops" },
+    });
+    fireEvent.click(
+      within(dialog).getByRole("button", { name: /Create Organization/i })
+    );
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/auth/organizations",
+        expect.objectContaining({ method: "POST" })
+      );
+    });
+
+    // Switch to Organizations tab to manage all organizations
+    const orgsTab = screen.getByRole("tab", { name: "Organizations" });
+    fireEvent.mouseDown(orgsTab);
+
+    expect(await screen.findByText("Acme Core")).toBeInTheDocument();
+    expect(screen.getByText("Beta Labs")).toBeInTheDocument();
+    expect(screen.getByText("Platform Ops")).toBeInTheDocument();
+
+    // Edit Beta Labs
+    fireEvent.click(screen.getByRole("button", { name: "Edit Beta Labs" }));
+    fireEvent.change(screen.getByDisplayValue("Beta Labs"), {
+      target: { value: "Beta Studio" },
+    });
+    fireEvent.change(screen.getByDisplayValue("beta-labs"), {
+      target: { value: "beta-studio" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Save$/i }));
+
+    expect(await screen.findByText("Beta Studio")).toBeInTheDocument();
+
+    // Switch active org to Beta Studio
+    const switchButtons = screen.getAllByRole("button", { name: /Switch/i });
+    fireEvent.click(switchButtons[0]!);
+
+    await waitFor(() => {
+      expect(fetchMock).toHaveBeenCalledWith(
+        "/api/auth/organizations/switch",
+        expect.objectContaining({ method: "POST" })
+      );
+    });
+
+    // Delete Beta Studio with confirmation
+    fireEvent.click(screen.getByRole("button", { name: "Delete Beta Studio" }));
+    fireEvent.click(screen.getByRole("button", { name: /Confirm Delete/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByText("Beta Studio")).not.toBeInTheDocument();
+    });
+
+    vi.unstubAllGlobals();
   });
 });

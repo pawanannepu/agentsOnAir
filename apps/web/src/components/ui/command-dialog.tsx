@@ -27,20 +27,33 @@ interface RecentTask {
 }
 
 const RECENT_TASKS_KEY = "aoa_recent_tasks";
+const EMPTY_RECENT_TASKS: RecentTask[] = [];
+const noopSubscribe = () => () => {};
+
+function getStoredRecentTasksSnapshot(): string {
+  try {
+    return localStorage.getItem(RECENT_TASKS_KEY) || "[]";
+  } catch {
+    return "[]";
+  }
+}
 
 export function CommandDialog({ open, onOpenChange }: CommandDialogProps) {
   const router = useRouter();
 
-  // Lazy initializer avoids setState within useEffect
-  const [recentTasks] = React.useState<RecentTask[]>(() => {
-    if (typeof window === "undefined") return [];
+  const recentTasksJson = React.useSyncExternalStore(
+    noopSubscribe,
+    getStoredRecentTasksSnapshot,
+    () => "[]"
+  );
+  const recentTasks = React.useMemo<RecentTask[]>(() => {
     try {
-      const stored = localStorage.getItem(RECENT_TASKS_KEY);
-      return stored ? JSON.parse(stored).slice(0, 5) : [];
+      const parsed = JSON.parse(recentTasksJson);
+      return Array.isArray(parsed) ? parsed.slice(0, 5) : EMPTY_RECENT_TASKS;
     } catch {
-      return [];
+      return EMPTY_RECENT_TASKS;
     }
-  });
+  }, [recentTasksJson]);
 
   // Global keyboard shortcut Cmd+K or Ctrl+K
   React.useEffect(() => {

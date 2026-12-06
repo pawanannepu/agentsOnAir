@@ -812,4 +812,221 @@ describe("Live Task Streaming and Interactive Collaboration UI", () => {
       window.removeEventListener(ORG_FORBIDDEN_EVENT, listener);
     }
   });
+
+  it("clears old logs and hardcoded steps on task re-run and displays only real steps", async () => {
+    let reran = false;
+    global.fetch = vi
+      .fn()
+      .mockImplementation((url: string, init?: RequestInit) => {
+        if (
+          url.endsWith(`/api/v1/tasks/${sampleTaskId}/rerun`) &&
+          init?.method === "POST"
+        ) {
+          reran = true;
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({ id: sampleTaskId, status: "queued" }),
+              {
+                status: 200,
+              }
+            )
+          );
+        }
+        if (url.endsWith(`/api/v1/tasks/${sampleTaskId}/transcript`)) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                terminal_log: reran
+                  ? "[task:rerun] Task re-queued by operator\n"
+                  : "[worker:error] Old failure log line\n",
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        if (url.endsWith(`/api/v1/tasks/${sampleTaskId}`)) {
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                title: "Fix API bug",
+                repo_full_name: "acme/api",
+                base_branch: "main",
+                status: reran ? "queued" : "failed",
+                sandbox_provider: "docker",
+                sandbox_id: reran ? null : "docker_old_1",
+                agent_provider: "openrouter",
+                agent_model: "nvidia/nemotron",
+                failure_reason: reran ? null : "GitHub 422",
+                workflow_steps: reran
+                  ? []
+                  : [
+                      { node: "sandbox_allocate", status: "completed" },
+                      { node: "github_pr_open", status: "failed" },
+                    ],
+                runs: reran ? [] : [{ failure_reason: "GitHub 422" }],
+              }),
+              { status: 200 }
+            )
+          );
+        }
+        return Promise.resolve(new Response("{}", { status: 200 }));
+      });
+
+    render(
+      <BreadcrumbProvider>
+        <TaskDetailClient
+          taskId={sampleTaskId}
+          orgId="org-uuid-1"
+          authToken="tok_123"
+        />
+      </BreadcrumbProvider>
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/\[worker:error\] Old failure log line/i)
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByText("github_pr_open")).toBeInTheDocument();
+    expect(screen.queryByText("code_review")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Re-run Task/i }));
+
+    await waitFor(() => {
+      expect(
+        screen.queryByText(/Old failure log line/i)
+      ).not.toBeInTheDocument();
+    });
+    expect(
+      screen.getByText(/Task queued — awaiting worker execution steps/i)
+    ).toBeInTheDocument();
+  });
+
+  it("fires error toast on live failure transition, shows inline SSE alert, and displays active phase status", async () => {
+    const getToken = vi.fn().mockResolvedValue("live_tok");
+    global.fetch = vi.fn().mockImplementation((url: string) => {
+      if (url.endsWith(`/api/v1/tasks/${sampleTaskId}`)) {
+        return Promise.resolve({
+          ok: true,
+          status: 200,
+          json: () =>
+            Promise.resolve({
+              title: "Docker Task",
+              status: "in_progress",
+              sandbox_provider: "docker",
+            }),
+        });
+      }
+      return Promise.resolve({
+        ok: true,
+        status: 200,
+        json: () => Promise.resolve({ terminal_log: "" }),
+      });
+    });
+
+    render(
+      <BreadcrumbProvider>
+        <TaskDetailClient
+          taskId={sampleTaskId}
+          orgId="org-uuid-1"
+          getToken={getToken}
+        />
+      </BreadcrumbProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Docker Task")).toBeInTheDocument();
+      expect(eventSourceCallbacks.onmessage).toBeDefined();
+    });
+
+    // Running step shows clear phase feedback above terminal
+    await React.act(async () => {
+      eventSourceCallbacks.onmessage?.({
+        id: "500-1",
+        event: "task.step",
+        data: JSON.stringify({ node: "sandbox_allocate", status: "running" }),
+      });
+    });
+    expect(
+      screen.getByText(
+        /Provisioning isolated sandbox environment \(container setup\)/i
+      )
+    ).toBeInTheDocument();
+
+    // Stream connection failure triggers toast + inline alert banner
+    await React.act(async () => {
+      await expect(
+        eventSourceCallbacks.onopen!({ ok: false, status: 500 })
+      ).rejects.toThrow(/HTTP 500/);
+    });
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith("Failed to connect: HTTP 500");
+      expect(
+        screen.getByText("Failed to connect: HTTP 500")
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText(/Automatically polling task transcript every 3s/i)
+      ).toBeInTheDocument();
+    });
+
+    // Live transition to failed fires error toast with failure headline
+    await React.act(async () => {
+      eventSourceCallbacks.onmessage?.({
+        id: "500-2",
+        event: "task.status",
+        data: JSON.stringify({
+          status: "failed",
+          failure_reason: "LLM provider timed out after 90s",
+        }),
+      });
+    });
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith(
+        "Task failed: LLM provider timed out after 90s"
+      );
+    });
+  });
+
+  it("does not emit error toast when opening an already-failed historical task", async () => {
+    global.fetch = vi.fn().mockImplementation((url: string) => {
+      if (url.endsWith(`/api/v1/tasks/${sampleTaskId}/transcript`)) {
+        return Promise.resolve(
+          new Response(JSON.stringify({ terminal_log: "old fail line\n" }), {
+            status: 200,
+          })
+        );
+      }
+      if (url.endsWith(`/api/v1/tasks/${sampleTaskId}`)) {
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              title: "Already Failed Task",
+              status: "failed",
+              failure_reason: "Previous error",
+              runs: [{ failure_reason: "Previous error" }],
+            }),
+            { status: 200 }
+          )
+        );
+      }
+      return Promise.resolve(new Response("{}", { status: 200 }));
+    });
+
+    render(
+      <BreadcrumbProvider>
+        <TaskDetailClient
+          taskId={sampleTaskId}
+          orgId="org-uuid-1"
+          authToken="tok_hist"
+        />
+      </BreadcrumbProvider>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Already Failed Task")).toBeInTheDocument();
+      expect(screen.getByText("Halted: Previous error")).toBeInTheDocument();
+    });
+
+    expect(toast.error).not.toHaveBeenCalled();
+  });
 });

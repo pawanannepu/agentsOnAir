@@ -121,27 +121,30 @@ class SqlAlchemyTaskRepository(TaskRepository):
     async def list_by_repo(
         self, org_id: uuid.UUID, repo_id: uuid.UUID, page: int = 1, page_size: int = 20
     ) -> tuple[list[Task], int]:
-        count_stmt = select(func.count(TaskModel.id)).where(
+        offset = max(0, (page - 1) * page_size)
+        conditions = (
             TaskModel.org_id == org_id,
             TaskModel.repo_id == repo_id,
             TaskModel.deleted_at.is_(None),
         )
-        total = (await self._session.execute(count_stmt)).scalar_one()
-
-        offset = max(0, (page - 1) * page_size)
         list_stmt = (
-            select(TaskModel)
-            .where(
-                TaskModel.org_id == org_id,
-                TaskModel.repo_id == repo_id,
-                TaskModel.deleted_at.is_(None),
-            )
+            select(TaskModel, func.count(TaskModel.id).over().label("_total"))
+            .where(*conditions)
             .order_by(TaskModel.created_at.desc())
             .offset(offset)
             .limit(page_size)
         )
-        models = (await self._session.execute(list_stmt)).scalars().all()
-        return [_to_entity(m) for m in models], total
+        rows = (await self._session.execute(list_stmt)).all()
+        if rows:
+            total = int(rows[0][1])
+            return [_to_entity(row[0]) for row in rows], total
+
+        if offset == 0:
+            return [], 0
+
+        count_stmt = select(func.count(TaskModel.id)).where(*conditions)
+        total = int((await self._session.execute(count_stmt)).scalar_one())
+        return [], total
 
     async def list_by_org(
         self,
@@ -169,19 +172,25 @@ class SqlAlchemyTaskRepository(TaskRepository):
                 )
             )
 
-        count_stmt = select(func.count(TaskModel.id)).where(*conditions)
-        total = (await self._session.execute(count_stmt)).scalar_one()
-
         offset = max(0, (page - 1) * page_size)
         list_stmt = (
-            select(TaskModel)
+            select(TaskModel, func.count(TaskModel.id).over().label("_total"))
             .where(*conditions)
             .order_by(TaskModel.created_at.desc())
             .offset(offset)
             .limit(page_size)
         )
-        models = (await self._session.execute(list_stmt)).scalars().all()
-        return [_to_entity(m) for m in models], total
+        rows = (await self._session.execute(list_stmt)).all()
+        if rows:
+            total = int(rows[0][1])
+            return [_to_entity(row[0]) for row in rows], total
+
+        if offset == 0:
+            return [], 0
+
+        count_stmt = select(func.count(TaskModel.id)).where(*conditions)
+        total = int((await self._session.execute(count_stmt)).scalar_one())
+        return [], total
 
     async def update_status(
         self,
@@ -320,6 +329,45 @@ class SqlAlchemyTaskRepository(TaskRepository):
             raise ConcurrencyError(f"Task is already in terminal state: {model.status}")
 
         model.status = "cancelled"
+        model.interruption_prompt = None
+        model.interruption_type = None
+        model.interruption_options = None
+        model.interruption_expires_at = None
+        model.updated_at = datetime.now(UTC)
+
+        await self._session.flush()
+        return _to_entity(model)
+
+    async def claim_rerun(
+        self,
+        org_id: uuid.UUID,
+        task_id: uuid.UUID,
+    ) -> Task:
+        """Atomically lock and transition a failed or cancelled task back to queued."""
+        stmt = (
+            select(TaskModel)
+            .where(
+                TaskModel.org_id == org_id,
+                TaskModel.id == task_id,
+                TaskModel.deleted_at.is_(None),
+            )
+            .with_for_update()
+        )
+        model = (await self._session.execute(stmt)).scalar_one_or_none()
+        if not model:
+            raise NotFoundError(f"Task {task_id} not found in tenant organization")
+        if model.status == "completed":
+            raise ConcurrencyError("Completed tasks cannot be re-run.")
+        if model.status not in ("failed", "cancelled"):
+            raise ConcurrencyError(
+                f"Task cannot be re-run while in status '{model.status}'."
+            )
+
+        model.status = "queued"
+        model.pr_number = None
+        model.pr_url = None
+        model.head_commit_sha = None
+        model.pr_review_status = None
         model.interruption_prompt = None
         model.interruption_type = None
         model.interruption_options = None

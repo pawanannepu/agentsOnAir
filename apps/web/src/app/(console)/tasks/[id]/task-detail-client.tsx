@@ -10,10 +10,13 @@ import {
   Clock,
   Layers,
   Square,
+  RotateCcw,
   Send,
   HelpCircle,
+  Check,
   CheckCircle2,
   AlertCircle,
+  Copy,
   Loader2,
   ShieldAlert,
   DollarSign,
@@ -86,6 +89,101 @@ function formatCents(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`;
 }
 
+function formatSandboxProviderLabel(provider?: string | null): string {
+  const clean = (provider ?? "").trim().toLowerCase();
+  if (!clean) return "Sandbox";
+  if (clean === "e2b") return "E2B";
+  if (clean === "docker") return "Docker";
+  if (clean === "remote_http") return "Remote HTTP";
+  if (clean === "mock") return "Mock Sandbox";
+  return clean.toUpperCase();
+}
+
+function formatElapsedSeconds(totalSeconds: number | null): string {
+  if (
+    totalSeconds === null ||
+    !Number.isFinite(totalSeconds) ||
+    totalSeconds < 0
+  ) {
+    return "—";
+  }
+  const whole = Math.floor(totalSeconds);
+  const hours = Math.floor(whole / 3600);
+  const mins = Math.floor((whole % 3600) / 60);
+  const secs = whole % 60;
+  if (hours > 0) {
+    return `${hours}h ${mins}m ${secs}s`;
+  }
+  if (mins > 0) {
+    return `${mins}m ${secs}s`;
+  }
+  return `${secs}s`;
+}
+
+function parseFailureDetails(raw: string): {
+  headline: string;
+  jsonDetails: string | null;
+} {
+  const trimmed = raw.trim();
+  const braceIdx = trimmed.indexOf("{");
+  if (braceIdx > 0) {
+    const jsonCandidate = trimmed.slice(braceIdx);
+    try {
+      const parsed = JSON.parse(jsonCandidate) as unknown;
+      const prefix = trimmed
+        .slice(0, braceIdx)
+        .replace(/[:\s-]+$/, "")
+        .trim();
+      return {
+        headline: prefix || "Execution failed",
+        jsonDetails: JSON.stringify(parsed, null, 2),
+      };
+    } catch {
+      // Not valid trailing JSON; render wrapped raw text
+    }
+  }
+  return { headline: trimmed, jsonDetails: null };
+}
+
+const ACTIVE_EXECUTION_STATUSES = new Set([
+  "queued",
+  "in_progress",
+  "running",
+  "awaiting_input",
+  "awaiting_approval",
+]);
+
+function describeWorkflowStep(
+  node: string | undefined,
+  status: string
+): string {
+  switch (node) {
+    case "sandbox_allocate":
+      return "Provisioning isolated sandbox environment (container setup)...";
+    case "repo_checkout":
+      return "Cloning repository and checking out task branch...";
+    case "baseline_testing":
+      return "Running baseline repository checks before edits...";
+    case "forge_react_loop":
+      return "Agent executing autonomous plan, edits, and verification...";
+    case "code_review":
+      return "Independent reviewer auditing generated changes...";
+    case "github_pr_open":
+      return "Pushing branch and opening GitHub pull request...";
+    default:
+      if (status === "queued") {
+        return "Task queued — awaiting background worker pickup...";
+      }
+      if (status === "awaiting_input") {
+        return "Paused — waiting for developer clarification.";
+      }
+      if (status === "awaiting_approval") {
+        return "Paused — waiting for administrator guardrail approval.";
+      }
+      return "Executing autonomous workflow...";
+  }
+}
+
 export function TaskDetailClient({
   taskId,
   orgId,
@@ -101,6 +199,7 @@ export function TaskDetailClient({
   const {
     logs,
     steps,
+    sandboxMeta,
     interruption,
     pendingApproval,
     budgetSummary,
@@ -113,6 +212,7 @@ export function TaskDetailClient({
     respond,
     decideApproval,
     abort,
+    rerun,
   } = useTaskStream({
     taskId,
     orgId,
@@ -133,6 +233,10 @@ export function TaskDetailClient({
   const [isDecidingApproval, setIsDecidingApproval] = React.useState(false);
   const [isResponding, setIsResponding] = React.useState(false);
   const [isAborting, setIsAborting] = React.useState(false);
+  const [isRerunning, setIsRerunning] = React.useState(false);
+  const [copiedError, setCopiedError] = React.useState(false);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
+  const [rerunCount, setRerunCount] = React.useState(0);
   const [phaseTab, setPhaseTab] = React.useState<"all" | "setup" | "execution">(
     "all"
   );
@@ -140,20 +244,56 @@ export function TaskDetailClient({
     title: string;
     repo: string;
     branch: string;
+    sandboxProvider: string | null;
+    sandboxId: string | null;
+    agentProvider: string | null;
+    agentModel: string | null;
+    startedAt: string | null;
+    completedAt: string | null;
+    elapsedSeconds: number | null;
+    staticElapsedLabel: string | null;
   }>(
     orgId
       ? {
           title: "Loading task...",
           repo: "—",
           branch: "—",
+          sandboxProvider: null,
+          sandboxId: null,
+          agentProvider: null,
+          agentModel: null,
+          startedAt: null,
+          completedAt: null,
+          elapsedSeconds: null,
+          staticElapsedLabel: null,
         }
       : {
           title:
             "feat(auth): integrate EdDSA self-hosted JWT verification in FastAPI",
           repo: "agentsOnAir/core",
           branch: "feat/self-hosted-auth",
+          sandboxProvider: "e2b",
+          sandboxId: "vm_01j982a",
+          agentProvider: "anthropic",
+          agentModel: "claude-sonnet-4",
+          startedAt: null,
+          completedAt: null,
+          elapsedSeconds: 134,
+          staticElapsedLabel: "2m 14s",
         }
   );
+  const [clockState, setClockState] = React.useState<{
+    nowMs: number;
+    lastLogCount: number;
+    lastLogChangeMs: number;
+  } | null>(null);
+  const prevStatusRef = React.useRef<string>(status);
+  const prevStreamErrorRef = React.useRef<string | null>(null);
+  const currentLogsLenRef = React.useRef<number>(logs.length);
+
+  React.useEffect(() => {
+    currentLogsLenRef.current = logs.length;
+  }, [logs.length]);
 
   React.useEffect(() => {
     if (!orgId || !taskId) {
@@ -166,8 +306,16 @@ export function TaskDetailClient({
         let taskRes = await agentFetchJson<{
           title?: string;
           repo_full_name?: string;
+          base_branch?: string;
           branch_name?: string;
           status?: string;
+          sandbox_provider?: string | null;
+          sandbox_id?: string | null;
+          agent_provider?: string | null;
+          agent_model?: string | null;
+          started_at?: string | null;
+          completed_at?: string | null;
+          elapsed_seconds?: number | null;
           interruption_prompt?: string | null;
           interruption_type?: string | null;
           interruption_options?: string[] | null;
@@ -186,7 +334,17 @@ export function TaskDetailClient({
             tokens_used: number;
             partial_diff?: string | null;
           } | null;
-          runs?: Array<{ failure_reason?: string | null }>;
+          runs?: Array<{
+            failure_reason?: string | null;
+            paused_seconds?: number;
+          }>;
+          failure_reason?: string | null;
+          workflow_steps?: Array<{
+            node: string;
+            status: string;
+            timestamp?: string | null;
+            cycle?: number | null;
+          }>;
         }>(`/api/v1/tasks/${taskId}`, {
           token: authToken,
           getToken,
@@ -199,9 +357,23 @@ export function TaskDetailClient({
             getToken,
           });
         }
-        if (!taskRes.ok || !active) {
+        if (!taskRes.ok) {
+          if (active) {
+            const errMsg =
+              taskRes.status === 404
+                ? `Task ${taskId} not found.`
+                : taskRes.status === 403
+                  ? "You do not have permission to view this task."
+                  : `Failed to load task details (HTTP ${taskRes.status}).`;
+            setLoadError(errMsg);
+            toast.error(errMsg);
+          }
           return;
         }
+        if (!active) {
+          return;
+        }
+        setLoadError(null);
         const data = taskRes.data;
         if (!active) {
           return;
@@ -210,7 +382,18 @@ export function TaskDetailClient({
           setTaskMeta({
             title: data.title,
             repo: data.repo_full_name || "unknown/repo",
-            branch: data.branch_name || "main",
+            branch: data.branch_name || data.base_branch || "main",
+            sandboxProvider: data.sandbox_provider ?? null,
+            sandboxId: data.sandbox_id ?? null,
+            agentProvider: data.agent_provider ?? null,
+            agentModel: data.agent_model ?? null,
+            startedAt: data.started_at ?? null,
+            completedAt: data.completed_at ?? null,
+            elapsedSeconds:
+              typeof data.elapsed_seconds === "number"
+                ? data.elapsed_seconds
+                : null,
+            staticElapsedLabel: null,
           });
         }
 
@@ -248,9 +431,27 @@ export function TaskDetailClient({
           : null;
 
         const latestRunReason =
-          data.runs && data.runs.length > 0
+          data.failure_reason ??
+          (data.runs && data.runs.length > 0
             ? (data.runs[data.runs.length - 1]?.failure_reason ?? null)
-            : null;
+            : null);
+
+        const hydratedSteps: StepEvent[] | undefined = Array.isArray(
+          data.workflow_steps
+        )
+          ? data.workflow_steps.map((s) => ({
+              node: s.node,
+              status:
+                s.status === "completed" ||
+                s.status === "running" ||
+                s.status === "failed"
+                  ? s.status
+                  : "pending",
+              timestamp: s.timestamp ?? undefined,
+              payload:
+                typeof s.cycle === "number" ? { cycle: s.cycle } : undefined,
+            }))
+          : undefined;
 
         let transcriptLines: string[] | undefined;
         if (
@@ -274,6 +475,9 @@ export function TaskDetailClient({
         }
 
         if (active) {
+          if (data.status) {
+            prevStatusRef.current = data.status;
+          }
           hydrateSnapshot({
             status: data.status,
             interruption: hydratedInterruption,
@@ -281,10 +485,15 @@ export function TaskDetailClient({
             budgetSummary: hydratedBudget,
             failureReason: latestRunReason,
             logs: transcriptLines,
+            steps: hydratedSteps,
           });
         }
       } catch {
-        // Keep initial fallback metadata
+        if (active) {
+          const errMsg = "Unable to reach agent engine to load task details.";
+          setLoadError(errMsg);
+          toast.error(errMsg);
+        }
       }
     };
 
@@ -292,7 +501,67 @@ export function TaskDetailClient({
     return () => {
       active = false;
     };
-  }, [authToken, getToken, hydrateSnapshot, orgId, taskId]);
+  }, [authToken, getToken, hydrateSnapshot, orgId, rerunCount, taskId]);
+
+  const isActiveExecution =
+    Boolean(orgId) &&
+    ["in_progress", "running", "awaiting_input", "awaiting_approval"].includes(
+      status
+    );
+
+  const isLiveRun = Boolean(orgId) && ACTIVE_EXECUTION_STATUSES.has(status);
+
+  const effectiveStartedAt =
+    sandboxMeta?.startedAt !== undefined
+      ? sandboxMeta.startedAt
+      : taskMeta.startedAt;
+
+  React.useEffect(() => {
+    if (!isLiveRun) {
+      return;
+    }
+    const tick = () => {
+      const now = Date.now();
+      const len = currentLogsLenRef.current;
+      setClockState((prev) => {
+        if (!prev || prev.lastLogCount !== len) {
+          return { nowMs: now, lastLogCount: len, lastLogChangeMs: now };
+        }
+        return { ...prev, nowMs: now };
+      });
+    };
+    const initial = setTimeout(tick, 0);
+    const interval = setInterval(tick, 1000);
+    return () => {
+      clearTimeout(initial);
+      clearInterval(interval);
+    };
+  }, [isLiveRun, rerunCount]);
+
+  React.useEffect(() => {
+    const prev = prevStatusRef.current;
+    if (prev === status) {
+      return;
+    }
+    prevStatusRef.current = status;
+    if (ACTIVE_EXECUTION_STATUSES.has(prev)) {
+      if (status === "failed") {
+        const headline = failureReason
+          ? parseFailureDetails(failureReason).headline
+          : "Task execution failed.";
+        toast.error(`Task failed: ${headline}`);
+      } else if (status === "completed" || status === "succeeded") {
+        toast.success("Task completed! Pull request is ready.");
+      }
+    }
+  }, [failureReason, status]);
+
+  React.useEffect(() => {
+    if (error && error !== prevStreamErrorRef.current) {
+      toast.error(error);
+    }
+    prevStreamErrorRef.current = error;
+  }, [error]);
 
   // Restricted network fallback: poll /transcript when SSE errors out
   React.useEffect(() => {
@@ -353,6 +622,28 @@ export function TaskDetailClient({
     void abort("Aborted by console operator").finally(() => {
       setIsAborting(false);
     });
+  };
+
+  const handleRerun = async () => {
+    setIsRerunning(true);
+    const res = await rerun();
+    setIsRerunning(false);
+    if (res.ok) {
+      setClockState(null);
+      setLoadError(null);
+      setRerunCount((c) => c + 1);
+      setTaskMeta((prev) => ({
+        ...prev,
+        sandboxId: null,
+        startedAt: null,
+        completedAt: null,
+        elapsedSeconds: 0,
+        staticElapsedLabel: null,
+      }));
+      toast.success("Task re-queued. Starting a fresh run...");
+    } else {
+      toast.error(res.error || "Failed to re-run task.");
+    }
   };
 
   const handleSendGuidance = async (e: React.FormEvent) => {
@@ -419,7 +710,76 @@ export function TaskDetailClient({
     }
   };
 
-  const displaySteps = steps.length > 0 ? steps : defaultWorkflowSteps;
+  const displaySteps: StepEvent[] = React.useMemo(() => {
+    const rawDisplaySteps: StepEvent[] = orgId
+      ? steps
+      : steps.length > 0
+        ? steps
+        : defaultWorkflowSteps;
+
+    return rawDisplaySteps.map((step) =>
+      (status === "failed" || status === "cancelled") &&
+      step.status === "running"
+        ? { ...step, status: "failed" }
+        : step
+    );
+  }, [orgId, status, steps]);
+
+  const effectiveSandboxProvider =
+    sandboxMeta?.sandboxProvider ?? taskMeta.sandboxProvider;
+  const effectiveSandboxId =
+    sandboxMeta !== null ? sandboxMeta.sandboxId : taskMeta.sandboxId;
+
+  const sandboxProviderLabel = formatSandboxProviderLabel(
+    effectiveSandboxProvider
+  );
+  const sandboxDisplay = effectiveSandboxId
+    ? `${sandboxProviderLabel} (${effectiveSandboxId})`
+    : effectiveSandboxProvider
+      ? sandboxProviderLabel
+      : "Pending";
+
+  const liveNowMs = clockState?.nowMs ?? null;
+  const idleSeconds =
+    isLiveRun && clockState
+      ? Math.max(
+          0,
+          Math.floor((clockState.nowMs - clockState.lastLogChangeMs) / 1000)
+        )
+      : 0;
+  const activeStep = displaySteps.find((s) => s.status === "running");
+
+  const computedElapsedSeconds =
+    isActiveExecution && effectiveStartedAt && liveNowMs !== null
+      ? Math.max(
+          0,
+          Math.floor((liveNowMs - Date.parse(effectiveStartedAt)) / 1000)
+        )
+      : taskMeta.elapsedSeconds;
+  const elapsedDisplay =
+    taskMeta.staticElapsedLabel ?? formatElapsedSeconds(computedElapsedSeconds);
+
+  const agentModelDisplay = taskMeta.agentModel
+    ? taskMeta.agentProvider &&
+      !taskMeta.agentModel.startsWith(`${taskMeta.agentProvider}/`)
+      ? `${taskMeta.agentProvider} / ${taskMeta.agentModel}`
+      : taskMeta.agentModel
+    : "—";
+
+  const parsedFailure = failureReason
+    ? parseFailureDetails(failureReason)
+    : null;
+
+  const handleCopyError = async () => {
+    if (!failureReason) return;
+    try {
+      await navigator.clipboard.writeText(failureReason);
+      setCopiedError(true);
+      setTimeout(() => setCopiedError(false), 1800);
+    } catch {
+      toast.error("Unable to copy error message.");
+    }
+  };
   const filteredSteps = React.useMemo(() => {
     if (phaseTab === "all") return displaySteps;
     if (phaseTab === "setup") {
@@ -464,6 +824,13 @@ export function TaskDetailClient({
     if (status === "failed") {
       return <Badge variant="failed">Failed</Badge>;
     }
+    if (status === "queued") {
+      return (
+        <Badge variant="queued" pulse>
+          Queued
+        </Badge>
+      );
+    }
     return (
       <Badge variant="running" pulse>
         Running
@@ -477,14 +844,18 @@ export function TaskDetailClient({
     tokensUsed: 0,
     partialDiff: null,
   };
-  const costPct = Math.min(
-    100,
-    Math.round(
-      (effectiveBudget.taskCostCents /
-        Math.max(1, effectiveBudget.maxTaskCostCents)) *
-        100
-    )
-  );
+  const costPct =
+    effectiveBudget.maxTaskCostCents <= 0
+      ? effectiveBudget.taskCostCents > 0
+        ? 100
+        : 0
+      : Math.min(
+          100,
+          Math.round(
+            (effectiveBudget.taskCostCents / effectiveBudget.maxTaskCostCents) *
+              100
+          )
+        );
 
   return (
     <div className="space-y-6">
@@ -510,6 +881,23 @@ export function TaskDetailClient({
         </div>
 
         <div className="flex items-center gap-2">
+          {(status === "failed" || status === "cancelled") && (
+            <Button
+              type="button"
+              variant="default"
+              size="sm"
+              onClick={() => void handleRerun()}
+              disabled={isRerunning}
+              className="gap-1.5"
+            >
+              {isRerunning ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <RotateCcw className="h-3.5 w-3.5" />
+              )}
+              <span>Re-run Task</span>
+            </Button>
+          )}
           {status !== "cancelled" &&
             status !== "completed" &&
             status !== "failed" && (
@@ -686,47 +1074,52 @@ export function TaskDetailClient({
               </CardTitle>
             </CardHeader>
             <CardContent className="space-y-3 text-xs">
-              <div className="flex justify-between py-1 border-b border-border/50">
-                <span className="text-muted-foreground flex items-center gap-1.5">
+              <div className="flex items-start justify-between gap-3 py-1 border-b border-border/50">
+                <span className="text-muted-foreground flex items-center gap-1.5 shrink-0">
                   <FolderGit2 className="h-3.5 w-3.5 text-blue-400" />
                   Repository
                 </span>
-                <span className="font-mono font-medium text-foreground">
+                <span className="font-mono font-medium text-foreground text-right break-all min-w-0">
                   {taskMeta.repo}
                 </span>
               </div>
-              <div className="flex justify-between py-1 border-b border-border/50">
-                <span className="text-muted-foreground flex items-center gap-1.5">
+              <div className="flex items-start justify-between gap-3 py-1 border-b border-border/50">
+                <span className="text-muted-foreground flex items-center gap-1.5 shrink-0">
                   <GitBranch className="h-3.5 w-3.5 text-zinc-400" />
                   Branch
                 </span>
-                <span className="font-mono font-medium text-foreground">
+                <span className="font-mono font-medium text-foreground text-right break-all min-w-0">
                   {taskMeta.branch}
                 </span>
               </div>
-              <div className="flex justify-between py-1 border-b border-border/50">
-                <span className="text-muted-foreground flex items-center gap-1.5">
+              <div className="flex items-start justify-between gap-3 py-1 border-b border-border/50">
+                <span className="text-muted-foreground flex items-center gap-1.5 shrink-0">
                   <Cpu className="h-3.5 w-3.5 text-emerald-400" />
                   Sandbox
                 </span>
-                <span className="font-mono font-medium text-emerald-400">
-                  E2B (vm_01j982a)
+                <span className="font-mono font-medium text-emerald-400 text-right break-all min-w-0">
+                  {sandboxDisplay}
                 </span>
               </div>
-              <div className="flex justify-between py-1 border-b border-border/50">
-                <span className="text-muted-foreground flex items-center gap-1.5">
+              <div className="flex items-start justify-between gap-3 py-1 border-b border-border/50">
+                <span className="text-muted-foreground flex items-center gap-1.5 shrink-0">
                   <Clock className="h-3.5 w-3.5 text-zinc-400" />
                   Elapsed
                 </span>
-                <span className="font-mono text-foreground">2m 14s</span>
+                <span className="font-mono text-foreground text-right">
+                  {elapsedDisplay}
+                </span>
               </div>
-              <div className="flex justify-between py-1">
-                <span className="text-muted-foreground flex items-center gap-1.5">
+              <div className="flex items-start justify-between gap-3 py-1">
+                <span className="text-muted-foreground flex items-center gap-1.5 shrink-0">
                   <Layers className="h-3.5 w-3.5 text-purple-400" />
                   Agent Model
                 </span>
-                <span className="font-mono text-foreground">
-                  claude-sonnet-4
+                <span
+                  title={agentModelDisplay}
+                  className="font-mono text-foreground text-right break-all min-w-0"
+                >
+                  {agentModelDisplay}
                 </span>
               </div>
             </CardContent>
@@ -745,9 +1138,10 @@ export function TaskDetailClient({
                 <span className="text-foreground font-medium">
                   {formatCents(effectiveBudget.taskCostCents)} /{" "}
                   {formatCents(effectiveBudget.maxTaskCostCents)}
+                  {effectiveBudget.maxTaskCostCents === 0 ? " (Free)" : ""}
                 </span>
                 <span className="text-muted-foreground">
-                  {effectiveBudget.tokensUsed.toLocaleString()} tokens
+                  {effectiveBudget.tokensUsed.toLocaleString("en-US")} tokens
                 </span>
               </div>
               <div
@@ -769,9 +1163,45 @@ export function TaskDetailClient({
                   style={{ width: `${costPct}%` }}
                 />
               </div>
-              {failureReason && (
-                <div className="rounded border border-rose-500/40 bg-rose-500/10 px-2.5 py-1.5 text-[11px] font-mono text-rose-300">
-                  Halted: {failureReason}
+              {parsedFailure && (
+                <div
+                  role="alert"
+                  className="w-full min-w-0 overflow-hidden rounded-lg border border-rose-500/40 bg-rose-500/10"
+                >
+                  <div className="flex items-center justify-between gap-2 border-b border-rose-500/20 bg-rose-500/15 px-3 py-1.5">
+                    <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-rose-300">
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+                      Execution Halted
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyError()}
+                      aria-label="Copy error details"
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] font-medium text-rose-200/80 transition-colors hover:bg-rose-500/20 hover:text-rose-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      {copiedError ? (
+                        <>
+                          <Check className="h-3 w-3 text-emerald-400" />
+                          <span>Copied</span>
+                        </>
+                      ) : (
+                        <>
+                          <Copy className="h-3 w-3" />
+                          <span>Copy</span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                  <div className="min-w-0 space-y-2 p-3">
+                    <p className="font-mono text-[11px] leading-relaxed text-rose-200 break-words [overflow-wrap:anywhere]">
+                      Halted: {parsedFailure.headline}
+                    </p>
+                    {parsedFailure.jsonDetails && (
+                      <pre className="max-h-40 w-full overflow-auto rounded border border-rose-500/25 bg-background/80 p-2 font-mono text-[10px] leading-relaxed text-rose-200/90 whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                        {parsedFailure.jsonDetails}
+                      </pre>
+                    )}
+                  </div>
                 </div>
               )}
               {effectiveBudget.partialDiff && (
@@ -819,63 +1249,128 @@ export function TaskDetailClient({
               </Tabs>
             </CardHeader>
             <CardContent>
-              <div className="relative pl-6 space-y-4 border-l-2 border-border ml-2 text-xs">
-                {filteredSteps.map((step) => {
-                  const isDone = step.status === "completed";
-                  const isRunning = step.status === "running";
-                  const isFailed = step.status === "failed";
+              {filteredSteps.length === 0 ? (
+                <div className="rounded-md border border-dashed border-border/80 bg-background/40 px-3 py-4 text-center text-xs text-muted-foreground">
+                  {phaseTab === "all"
+                    ? status === "queued"
+                      ? "Task queued — awaiting worker execution steps..."
+                      : "No workflow steps recorded for this run yet."
+                    : "No workflow steps recorded in this phase yet."}
+                </div>
+              ) : (
+                <div className="relative pl-6 space-y-4 border-l-2 border-border ml-2 text-xs">
+                  {filteredSteps.map((step) => {
+                    const isDone = step.status === "completed";
+                    const isRunning = step.status === "running";
+                    const isFailed = step.status === "failed";
 
-                  return (
-                    <div key={step.node} className="relative">
-                      {isDone && (
-                        <span className="absolute -left-[31px] top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-emerald-500 text-zinc-950 font-bold text-[10px]">
-                          ✓
-                        </span>
-                      )}
-                      {isRunning && (
-                        <span className="absolute -left-[31px] top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-emerald-400 animate-pulse text-zinc-950 font-bold text-[10px]">
-                          ●
-                        </span>
-                      )}
-                      {isFailed && (
-                        <span className="absolute -left-[31px] top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-rose-500 text-zinc-950 font-bold text-[10px]">
-                          ✕
-                        </span>
-                      )}
-                      {!isDone && !isRunning && !isFailed && (
-                        <span className="absolute -left-[31px] top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-zinc-800 text-zinc-400 text-[10px]">
-                          ○
-                        </span>
-                      )}
-                      <div
-                        className={
-                          isRunning
-                            ? "font-medium text-emerald-400"
-                            : isFailed
-                              ? "font-medium text-rose-400"
-                              : "font-medium text-foreground"
-                        }
-                      >
-                        {step.node}
+                    return (
+                      <div key={step.node} className="relative">
+                        {isDone && (
+                          <span className="absolute -left-[31px] top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-emerald-500 text-zinc-950 font-bold text-[10px]">
+                            ✓
+                          </span>
+                        )}
+                        {isRunning && (
+                          <span className="absolute -left-[31px] top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-emerald-400 animate-pulse text-zinc-950 font-bold text-[10px]">
+                            ●
+                          </span>
+                        )}
+                        {isFailed && (
+                          <span className="absolute -left-[31px] top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-rose-500 text-zinc-950 font-bold text-[10px]">
+                            ✕
+                          </span>
+                        )}
+                        {!isDone && !isRunning && !isFailed && (
+                          <span className="absolute -left-[31px] top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-zinc-800 text-zinc-400 text-[10px]">
+                            ○
+                          </span>
+                        )}
+                        <div
+                          className={
+                            isRunning
+                              ? "font-medium text-emerald-400"
+                              : isFailed
+                                ? "font-medium text-rose-400"
+                                : "font-medium text-foreground"
+                          }
+                        >
+                          {step.node}
+                        </div>
+                        <div className="text-[11px] text-muted-foreground capitalize">
+                          {step.status}
+                        </div>
                       </div>
-                      <div className="text-[11px] text-muted-foreground capitalize">
-                        {step.status}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
+                    );
+                  })}
+                </div>
+              )}
             </CardContent>
           </Card>
         </div>
 
         {/* Right Pane: Live Streaming Terminal & Developer Steering */}
         <div className="lg:col-span-8 space-y-3">
+          {(error || loadError) && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs text-rose-200"
+            >
+              <AlertCircle className="h-4 w-4 shrink-0 text-rose-400 mt-0.5" />
+              <div className="min-w-0 space-y-0.5">
+                <p className="font-medium text-rose-200 break-words">
+                  {error ?? loadError}
+                </p>
+                {error &&
+                  !error.startsWith("Authentication failed") &&
+                  !error.endsWith("not found") &&
+                  isLiveRun && (
+                    <p className="text-[11px] text-rose-200/80">
+                      Automatically polling task transcript every 3s while live
+                      stream reconnects.
+                    </p>
+                  )}
+              </div>
+            </div>
+          )}
+
+          {isLiveRun && !error && (
+            <div
+              role="status"
+              className={
+                idleSeconds >= 45 &&
+                status !== "awaiting_input" &&
+                status !== "awaiting_approval"
+                  ? "flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+                  : "flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/80 bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
+              }
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-emerald-400" />
+                <span className="truncate font-medium text-foreground">
+                  {describeWorkflowStep(activeStep?.node, status)}
+                </span>
+              </div>
+              {idleSeconds >= 45 &&
+              status !== "awaiting_input" &&
+              status !== "awaiting_approval" ? (
+                <span className="text-[11px] text-amber-300">
+                  No new output for {idleSeconds}s — waiting on sandbox or model
+                  provider (Abort anytime if stalled)
+                </span>
+              ) : activeStep ? (
+                <span className="font-mono text-[11px] text-emerald-400 shrink-0">
+                  {activeStep.node}
+                </span>
+              ) : null}
+            </div>
+          )}
+
           <div className="h-[580px]">
             <TerminalViewer
               logs={logs}
               isStreaming={isStreaming}
-              title="Live Sandbox Terminal (E2B)"
+              title={`Live Sandbox Terminal (${sandboxProviderLabel})`}
               className="h-full"
             />
           </div>
@@ -915,13 +1410,6 @@ export function TaskDetailClient({
               <span>Steer Agent</span>
             </Button>
           </form>
-
-          {error && (
-            <div className="flex items-center gap-2 text-xs text-rose-400 px-2">
-              <AlertCircle className="h-3.5 w-3.5" />
-              <span>{error}</span>
-            </div>
-          )}
         </div>
       </div>
     </div>

@@ -27,6 +27,19 @@ import { agentFetchJson } from "@/lib/review-api";
 
 export type AIProviderId = "openai" | "anthropic" | "openrouter";
 
+export interface ProviderBudgetDetailsDto {
+  provider: string;
+  key_limit_usd?: number | null;
+  key_usage_usd?: number | null;
+  key_remaining_usd?: number | null;
+  account_credits_usd?: number | null;
+  account_usage_usd?: number | null;
+  account_remaining_usd?: number | null;
+  detected_budget_usd?: number | null;
+  effective_budget_limit_usd?: number | null;
+  is_free_tier?: boolean;
+}
+
 export interface ProviderStatusDto {
   provider: AIProviderId;
   label: string;
@@ -35,6 +48,7 @@ export interface ProviderStatusDto {
   key_version?: number | null;
   updated_at?: string | null;
   default_model?: string;
+  budget?: ProviderBudgetDetailsDto | null;
 }
 
 export interface LiveProviderModelDto {
@@ -58,6 +72,7 @@ export interface ModelProvidersStatusDto {
   active_provider: AIProviderId;
   active_model: string;
   active_budget_usd?: number | null;
+  active_provider_budget?: ProviderBudgetDetailsDto | null;
   providers: ProviderStatusDto[];
 }
 
@@ -66,6 +81,12 @@ interface ProviderCatalogMeta {
   detectedBudgetUsd: number | null;
   appliedBudgetUsd: number | null;
   isFreeTier: boolean;
+}
+
+function formatUsdAmount(value: number): string {
+  if (Math.abs(value) < 1e-9) return "$0.00";
+  if (Math.abs(value) < 0.01) return `$${value.toFixed(4)}`;
+  return `$${value.toFixed(2)}`;
 }
 
 function formatModelCostLabel(model: LiveProviderModelDto): string {
@@ -86,6 +107,7 @@ function formatModelCostLabel(model: LiveProviderModelDto): string {
 export interface ModelProvidersCardProps {
   canPersistToApi?: boolean;
   getToken?: () => Promise<string | null>;
+  onBudgetStateChanged?: () => void;
 }
 
 const PROVIDER_META: Record<
@@ -139,6 +161,7 @@ const DEFAULT_PROVIDER_LIST: ProviderStatusDto[] = [
 export function ModelProvidersCard({
   canPersistToApi = false,
   getToken,
+  onBudgetStateChanged,
 }: ModelProvidersCardProps) {
   const [providers, setProviders] = React.useState<ProviderStatusDto[]>(
     DEFAULT_PROVIDER_LIST
@@ -146,6 +169,8 @@ export function ModelProvidersCard({
   const [activeProvider, setActiveProvider] =
     React.useState<AIProviderId>("anthropic");
   const [activeModel, setActiveModel] = React.useState<string>("");
+  const [activeProviderBudget, setActiveProviderBudget] =
+    React.useState<ProviderBudgetDetailsDto | null>(null);
   const [isLoading, setIsLoading] = React.useState(canPersistToApi);
 
   const [liveModelsByProvider, setLiveModelsByProvider] = React.useState<
@@ -260,10 +285,13 @@ export function ModelProvidersCard({
       if (typeof data.active_model === "string") {
         setActiveModel(data.active_model.trim());
       }
-      if (typeof data.active_budget_usd === "number") {
-        setBudgetInput(String(data.active_budget_usd));
-      } else if (data.active_budget_usd === null) {
+      if (data.active_budget_usd === null) {
         setBudgetInput("");
+      } else if (typeof data.active_budget_usd === "number") {
+        setBudgetInput(String(data.active_budget_usd));
+      }
+      if (data.active_provider_budget !== undefined) {
+        setActiveProviderBudget(data.active_provider_budget ?? null);
       }
       if (Array.isArray(data.providers) && data.providers.length > 0) {
         setProviders(data.providers);
@@ -372,6 +400,7 @@ export function ModelProvidersCard({
       toast.success(
         `${PROVIDER_META[provider].label} API key encrypted and saved.`
       );
+      onBudgetStateChanged?.();
       const parsedBudget =
         budgetInput.trim() !== "" && !Number.isNaN(Number(budgetInput))
           ? Number(budgetInput)
@@ -423,6 +452,9 @@ export function ModelProvidersCard({
       }
       setActiveProvider(provider);
       setActiveModel(cleanedModel);
+      const matchedStatus = providers.find((p) => p.provider === provider);
+      setActiveProviderBudget(matchedStatus?.budget ?? null);
+      onBudgetStateChanged?.();
       if (!cleanedModel) {
         setModelSearchQuery("");
         void fetchLiveModels(provider, parseBudgetInput());
@@ -483,6 +515,7 @@ export function ModelProvidersCard({
       if (hasActiveKey) {
         await fetchLiveModels(activeProvider, nextBudgetValue);
       }
+      onBudgetStateChanged?.();
       toast.success(
         nextBudgetValue === null
           ? "Cleared custom model budget filter."
@@ -526,6 +559,7 @@ export function ModelProvidersCard({
       setLiveModelsByProvider((prev) => ({ ...prev, [provider]: undefined }));
       setModelsErrorByProvider((prev) => ({ ...prev, [provider]: undefined }));
       applyServerStatus(res.data);
+      onBudgetStateChanged?.();
       const nextStatus = res.data.providers?.find(
         (p) => p.provider === res.data.active_provider
       );
@@ -553,8 +587,38 @@ export function ModelProvidersCard({
   );
   const rawLiveModels = liveModelsByProvider[activeProvider] ?? [];
   const activeCatalogMeta = catalogMetaByProvider[activeProvider];
-  const detectedBudgetUsd = activeCatalogMeta?.detectedBudgetUsd ?? null;
-  const appliedBudgetUsd = activeCatalogMeta?.appliedBudgetUsd ?? null;
+  const detectedKeyBudget =
+    activeStatus?.budget ?? (isLoading ? null : activeProviderBudget);
+  const detectedBudgetUsd =
+    activeCatalogMeta?.detectedBudgetUsd ??
+    detectedKeyBudget?.detected_budget_usd ??
+    null;
+  const keyLimitUsd =
+    typeof detectedKeyBudget?.key_limit_usd === "number"
+      ? detectedKeyBudget.key_limit_usd
+      : null;
+  const keyUsageUsd =
+    typeof detectedKeyBudget?.key_usage_usd === "number"
+      ? detectedKeyBudget.key_usage_usd
+      : null;
+  const keyRemainingUsd =
+    typeof detectedKeyBudget?.key_remaining_usd === "number"
+      ? detectedKeyBudget.key_remaining_usd
+      : null;
+  const accountCreditsUsd =
+    typeof detectedKeyBudget?.account_credits_usd === "number"
+      ? detectedKeyBudget.account_credits_usd
+      : null;
+  const accountRemainingUsd =
+    typeof detectedKeyBudget?.account_remaining_usd === "number"
+      ? detectedKeyBudget.account_remaining_usd
+      : null;
+  const parsedManualBudget = parseBudgetInput();
+  const appliedBudgetUsd =
+    activeCatalogMeta?.appliedBudgetUsd ??
+    (parsedManualBudget !== null && detectedBudgetUsd !== null
+      ? Math.min(parsedManualBudget, detectedBudgetUsd)
+      : (parsedManualBudget ?? detectedBudgetUsd));
   const totalProviderModels =
     activeCatalogMeta?.totalModels ?? rawLiveModels.length;
   const isFetchingModels = loadingModelsFor === activeProvider;
@@ -640,6 +704,40 @@ export function ModelProvidersCard({
                         <p className="text-[11px] text-muted-foreground">
                           {meta.description}
                         </p>
+                        {item.budget &&
+                          (typeof item.budget.key_limit_usd === "number" ||
+                            typeof item.budget.account_credits_usd ===
+                              "number") && (
+                            <p className="text-[11px] font-mono text-muted-foreground">
+                              {typeof item.budget.key_limit_usd ===
+                                "number" && (
+                                <span>
+                                  Key Budget:{" "}
+                                  {formatUsdAmount(item.budget.key_limit_usd)}
+                                  {typeof item.budget.key_usage_usd === "number"
+                                    ? ` (${formatUsdAmount(item.budget.key_usage_usd)} used · ${formatUsdAmount(item.budget.key_remaining_usd ?? Math.max(0, item.budget.key_limit_usd - item.budget.key_usage_usd))} left)`
+                                    : ""}
+                                </span>
+                              )}
+                              {typeof item.budget.key_limit_usd === "number" &&
+                                typeof item.budget.account_credits_usd ===
+                                  "number" && <span> · </span>}
+                              {typeof item.budget.account_credits_usd ===
+                                "number" && (
+                                <span>
+                                  Account Credits:{" "}
+                                  {formatUsdAmount(
+                                    item.budget.account_remaining_usd ??
+                                      item.budget.account_credits_usd
+                                  )}
+                                  {" / "}
+                                  {formatUsdAmount(
+                                    item.budget.account_credits_usd
+                                  )}
+                                </span>
+                              )}
+                            </p>
+                          )}
                       </div>
 
                       <div className="flex items-center gap-2 shrink-0">
@@ -904,17 +1002,44 @@ export function ModelProvidersCard({
                         Model Budget Filter ($ USD)
                       </label>
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                        {detectedBudgetUsd !== null && (
+                        {keyLimitUsd !== null ? (
                           <Badge variant="outline" className="text-[11px]">
-                            Key Budget: ${detectedBudgetUsd.toFixed(2)}
-                            {activeCatalogMeta?.isFreeTier
-                              ? " (Free Tier)"
+                            Key Limit: {formatUsdAmount(keyLimitUsd)}
+                            {keyUsageUsd !== null
+                              ? ` (${formatUsdAmount(keyUsageUsd)} used)`
                               : ""}
+                            {activeCatalogMeta?.isFreeTier ||
+                            detectedKeyBudget?.is_free_tier
+                              ? " · Free Tier"
+                              : ""}
+                          </Badge>
+                        ) : (
+                          detectedBudgetUsd !== null && (
+                            <Badge variant="outline" className="text-[11px]">
+                              Key Budget: {formatUsdAmount(detectedBudgetUsd)}
+                              {activeCatalogMeta?.isFreeTier ||
+                              detectedKeyBudget?.is_free_tier
+                                ? " (Free Tier)"
+                                : ""}
+                            </Badge>
+                          )
+                        )}
+                        {keyRemainingUsd !== null && keyLimitUsd !== null && (
+                          <Badge variant="outline" className="text-[11px]">
+                            Remaining: {formatUsdAmount(keyRemainingUsd)}
+                          </Badge>
+                        )}
+                        {accountCreditsUsd !== null && (
+                          <Badge variant="outline" className="text-[11px]">
+                            Account Credits:{" "}
+                            {formatUsdAmount(
+                              accountRemainingUsd ?? accountCreditsUsd
+                            )}
                           </Badge>
                         )}
                         {appliedBudgetUsd !== null && (
                           <Badge variant="running" className="text-[11px]">
-                            Active Cap: ${appliedBudgetUsd.toFixed(2)}
+                            Active Cap: {formatUsdAmount(appliedBudgetUsd)}
                           </Badge>
                         )}
                       </div>

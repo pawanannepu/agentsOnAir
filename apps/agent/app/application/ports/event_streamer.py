@@ -45,3 +45,7 @@ class EventStreamer(Protocol):
         Returns (terminal_log_text, events_list, total_lines).
         """
         ...
+
+    async def clear_stream(self, task_id: uuid.UUID | str) -> None:
+        """Delete accumulated events for a task stream before a fresh re-run."""
+        ...

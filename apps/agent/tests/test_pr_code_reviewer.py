@@ -245,6 +245,15 @@ class InMemoryTaskRepository(TaskRepository):
         t.status = "cancelled"
         return t
 
+    async def claim_rerun(
+        self,
+        org_id: uuid.UUID,
+        task_id: uuid.UUID,
+    ) -> Task:
+        t = await self.get_by_id(org_id, task_id)
+        t.status = "queued"
+        return t
+
 
 class InMemoryPRReviewRepository(PRReviewRepository):
     """In-memory stub for PRReviewRepository."""

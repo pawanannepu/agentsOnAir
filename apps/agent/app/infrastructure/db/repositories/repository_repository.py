@@ -110,25 +110,32 @@ class SqlAlchemyRepositoryRepository(RepositoryRepository):
     async def list_by_org(
         self, org_id: uuid.UUID, page: int = 1, page_size: int = 20
     ) -> tuple[list[Repository], int]:
-        count_stmt = select(func.count(RepositoryModel.id)).where(
+        offset = max(0, (page - 1) * page_size)
+        conditions = (
             RepositoryModel.org_id == org_id,
             RepositoryModel.deleted_at.is_(None),
         )
-        total = (await self._session.execute(count_stmt)).scalar_one()
-
-        offset = max(0, (page - 1) * page_size)
         list_stmt = (
-            select(RepositoryModel)
-            .where(
-                RepositoryModel.org_id == org_id,
-                RepositoryModel.deleted_at.is_(None),
+            select(
+                RepositoryModel,
+                func.count(RepositoryModel.id).over().label("_total"),
             )
+            .where(*conditions)
             .order_by(RepositoryModel.created_at.desc())
             .offset(offset)
             .limit(page_size)
         )
-        models = (await self._session.execute(list_stmt)).scalars().all()
-        return [_to_entity(m) for m in models], total
+        rows = (await self._session.execute(list_stmt)).all()
+        if rows:
+            total = int(rows[0][1])
+            return [_to_entity(row[0]) for row in rows], total
+
+        if offset == 0:
+            return [], 0
+
+        count_stmt = select(func.count(RepositoryModel.id)).where(*conditions)
+        total = int((await self._session.execute(count_stmt)).scalar_one())
+        return [], total
 
     async def soft_delete(self, org_id: uuid.UUID, repo_id: uuid.UUID) -> None:
         stmt = select(RepositoryModel).where(

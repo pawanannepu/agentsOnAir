@@ -19,7 +19,11 @@ from app.application.ports.model_gateway import (
 )
 from app.application.services.review_context_service import ReviewContextService
 from app.application.services.sandbox_workspace import SandboxWorkspace
-from app.domain.exceptions import ApprovalRequiredError, ProtectedBranchError
+from app.domain.exceptions import (
+    ApprovalRequiredError,
+    ProtectedBranchError,
+    ValidationError,
+)
 from app.domain.services.policy_evaluator import (
     EffectiveGuardrailPolicy,
     PolicyEvaluator,
@@ -61,6 +65,7 @@ ForgeUsageHook = Callable[[ForgeResult], Awaitable[None]]
 ReviewerUsageHook = Callable[[ReviewerResult], Awaitable[None]]
 PreflightHook = Callable[[], Awaitable[None]]
 ApprovalCheckHook = Callable[[RiskClassification], Awaitable[bool]]
+StepHook = Callable[[str, str, int | None], Awaitable[None]]
 
 
 class PostgresTaskCheckpointSaver(InMemorySaver):
@@ -212,10 +217,15 @@ def build_task_cycle_graph(
     on_forge_usage: ForgeUsageHook | None = None,
     on_reviewer_usage: ReviewerUsageHook | None = None,
     approval_checker: ApprovalCheckHook | None = None,
+    on_step: StepHook | None = None,
 ):
     """Compile a LangGraph StateGraph supporting human approvals and host publishing."""
     effective_policy = policy or workspace.policy or EffectiveGuardrailPolicy()
     evaluator = PolicyEvaluator()
+
+    async def _emit_step(node: str, status: str, cycle: int | None = None) -> None:
+        if on_step is not None:
+            await on_step(node, status, cycle)
 
     async def clarification_gate(state: TaskGraphState) -> dict[str, Any]:
         if state.get("clarification_needed") and not state.get(
@@ -235,6 +245,8 @@ def build_task_cycle_graph(
         return {}
 
     async def forge_node(state: TaskGraphState) -> dict[str, Any]:
+        cycle_num = int(state.get("cycle_number", 1))
+        await _emit_step("forge_react_loop", "running", cycle_num)
         if preflight_hook is not None:
             await preflight_hook()
 
@@ -271,6 +283,7 @@ def build_task_cycle_graph(
         if on_forge_usage is not None:
             await on_forge_usage(result)
 
+        await _emit_step("forge_react_loop", "completed", cycle_num)
         return {
             "approved_action_hashes": approved_hashes,
             "forge_completed": result.completed,
@@ -281,6 +294,8 @@ def build_task_cycle_graph(
         }
 
     async def reviewer_node(state: TaskGraphState) -> dict[str, Any]:
+        cycle_num = int(state.get("cycle_number", 1))
+        await _emit_step("code_review", "running", cycle_num)
         if preflight_hook is not None:
             await preflight_hook()
 
@@ -329,6 +344,7 @@ def build_task_cycle_graph(
         if on_reviewer_usage is not None:
             await on_reviewer_usage(result)
 
+        await _emit_step("code_review", "completed", cycle_num)
         return {
             "review_verdict": result.verdict,
             "review_summary": result.summary,
@@ -346,8 +362,11 @@ def build_task_cycle_graph(
         return END
 
     async def host_publish_node(state: TaskGraphState) -> dict[str, Any]:
+        cycle_number = int(state.get("cycle_number", 1))
         if github_gateway is None:
             return {"published": False}
+
+        await _emit_step("github_pr_open", "running", cycle_number)
 
         ctx = state["task_context"]
         repo_full_name = str(ctx.get("repo_full_name", ""))
@@ -408,7 +427,7 @@ def build_task_cycle_graph(
         sig = inspect.signature(github_gateway.push_branch)
         if not is_stub_token and "changed_files" in sig.parameters:
             status_res = await workspace.session.execute_command(
-                "git status --porcelain"
+                "git status --porcelain -uall"
             )
             changed_files: dict[str, bytes] = {}
             deleted_files: list[str] = []
@@ -416,19 +435,28 @@ def build_task_cycle_graph(
                 if len(raw_line) < 4:
                     continue
                 xy = raw_line[:2]
-                rel_path = raw_line[3:].strip()
+                rel_path = raw_line[3:].strip().strip('"')
                 if " -> " in rel_path:
                     old_p, new_p = rel_path.split(" -> ", 1)
-                    deleted_files.append(old_p.strip())
-                    rel_path = new_p.strip()
+                    deleted_files.append(old_p.strip().strip('"'))
+                    rel_path = new_p.strip().strip('"')
                 if "D" in xy:
                     deleted_files.append(rel_path)
-                else:
+                elif rel_path:
                     try:
                         text = await workspace.session.read_file(rel_path)
                         changed_files[rel_path] = text.encode("utf-8")
                     except Exception:
                         pass
+            if not changed_files and not deleted_files:
+                await workspace.emit_log(
+                    "\u001b[33m[publish:skipped]\u001b[0m No file modifications "
+                    "detected in workspace; skipping branch push and PR creation.\n"
+                )
+                raise ValidationError(
+                    "Agent finished without modifying any files; cannot open a "
+                    "pull request with empty changes."
+                )
             push_kwargs["base_branch"] = base_branch
             push_kwargs["changed_files"] = changed_files
             push_kwargs["deleted_files"] = deleted_files
@@ -460,6 +488,7 @@ def build_task_cycle_graph(
             write_token,
             protected_branches=effective_policy.protected_branches,
         )
+        await _emit_step("github_pr_open", "completed", cycle_number)
         return {
             "approved_action_hashes": approved_hashes,
             "published": True,

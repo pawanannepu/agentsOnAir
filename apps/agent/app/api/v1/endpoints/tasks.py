@@ -3,12 +3,13 @@
 import gzip
 import json
 import uuid
+from collections import defaultdict
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select, update
+from sqlalchemy import func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sse_starlette.event import ServerSentEvent
 from sse_starlette.sse import EventSourceResponse
@@ -19,19 +20,25 @@ from app.api.dependencies.auth import (
     require_org_admin,
     resolve_caller_org,
 )
+from app.application.services.model_provider_resolver import resolve_org_model_config
+from app.application.services.sandbox_provider_resolver import (
+    resolve_active_sandbox_provider_name,
+)
 from app.core.auth import AuthUserContext
 from app.domain.entities.organization import Organization
 from app.domain.exceptions import ConcurrencyError, NotFoundError
 from app.domain.services.policy_evaluator import PolicyEvaluator
 from app.infrastructure.db.models.repository import RepositoryModel
+from app.infrastructure.db.models.review_iteration import ReviewIterationModel
 from app.infrastructure.db.models.sandbox_run import SandboxRunModel
 from app.infrastructure.db.models.task import TaskModel
 from app.infrastructure.db.models.task_run import TaskRunModel
+from app.infrastructure.db.models.usage_event import UsageEventModel
 from app.infrastructure.db.repositories.audit_log_repository import (
     SqlAlchemyAuditLogRepository,
 )
-from app.infrastructure.db.repositories.review_iteration_repository import (
-    SqlAlchemyReviewIterationRepository,
+from app.infrastructure.db.repositories.credential_repository import (
+    SqlAlchemyCredentialRepository,
 )
 from app.infrastructure.db.repositories.task_approval_repository import (
     SqlAlchemyTaskApprovalRepository,
@@ -81,6 +88,13 @@ class TaskRunResponse(BaseModel):
     tokens_used: int = 0
     estimated_cost_cents: int = 0
     paused_seconds: int = 0
+    sandbox_provider: str | None = None
+    sandbox_id: str | None = None
+    agent_provider: str | None = None
+    agent_model: str | None = None
+    started_at: str | None = None
+    completed_at: str | None = None
+    elapsed_seconds: int | None = None
     review_iterations: list[ReviewIterationResponse] = Field(default_factory=list)
 
 
@@ -98,6 +112,55 @@ class BudgetSummaryResponse(BaseModel):
     max_task_cost_cents: int
     tokens_used: int
     partial_diff: str | None = None
+
+
+class WorkflowStepResponse(BaseModel):
+    node: str
+    status: str
+    timestamp: str | None = None
+    cycle: int | None = None
+
+
+def _extract_workflow_steps(
+    events: list[dict[str, Any]],
+    task_status: str,
+) -> list[WorkflowStepResponse]:
+    """Collapse chronologically ordered task.step events into unique workflow steps."""
+    steps_by_node: dict[str, WorkflowStepResponse] = {}
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        if ev.get("event_type") != "task.step":
+            continue
+        raw_data = ev.get("data")
+        if not isinstance(raw_data, dict):
+            continue
+        node = raw_data.get("node")
+        if not isinstance(node, str) or not node.strip():
+            continue
+        raw_status = str(raw_data.get("status") or "pending")
+        normalized_status = (
+            raw_status
+            if raw_status in ("pending", "running", "completed", "failed")
+            else "pending"
+        )
+        cycle_val = raw_data.get("cycle")
+        cycle_num = int(cycle_val) if isinstance(cycle_val, int) else None
+        ts_raw = ev.get("timestamp")
+        ts = str(ts_raw) if isinstance(ts_raw, str) else None
+        steps_by_node[node] = WorkflowStepResponse(
+            node=node,
+            status=normalized_status,
+            timestamp=ts,
+            cycle=cycle_num,
+        )
+
+    ordered = list(steps_by_node.values())
+    if task_status in ("failed", "cancelled"):
+        for step in ordered:
+            if step.status == "running":
+                step.status = "failed"
+    return ordered
 
 
 class TaskDetailResponse(BaseModel):
@@ -121,6 +184,15 @@ class TaskDetailResponse(BaseModel):
     interruption_expires_at: str | None = None
     pending_approval: PendingApprovalResponse | None = None
     budget_summary: BudgetSummaryResponse | None = None
+    sandbox_provider: str | None = None
+    sandbox_id: str | None = None
+    agent_provider: str | None = None
+    agent_model: str | None = None
+    started_at: str | None = None
+    completed_at: str | None = None
+    elapsed_seconds: int | None = None
+    failure_reason: str | None = None
+    workflow_steps: list[WorkflowStepResponse] = Field(default_factory=list)
     runs: list[TaskRunResponse] = Field(default_factory=list)
 
 
@@ -198,47 +270,76 @@ async def list_tasks(
         else None
     )
 
-    task_repo = SqlAlchemyTaskRepository(db)
-    page = (offset // limit) + 1
-    tasks, total = await task_repo.list_by_org(
-        org.id,
-        statuses=statuses,
-        search=q,
-        page=page,
-        page_size=limit,
-    )
+    conditions = [
+        TaskModel.org_id == org.id,
+        TaskModel.deleted_at.is_(None),
+    ]
+    if statuses:
+        conditions.append(TaskModel.status.in_(statuses))
+    search_term = q.strip() if q else ""
+    if search_term:
+        pattern = f"%{search_term}%"
+        conditions.append(
+            or_(
+                TaskModel.title.ilike(pattern),
+                TaskModel.branch_name.ilike(pattern),
+                TaskModel.base_branch.ilike(pattern),
+            )
+        )
 
-    repo_ids = {t.repo_id for t in tasks}
-    repo_names: dict[uuid.UUID, str] = {}
-    if repo_ids:
-        repo_rows = (
+    list_stmt = (
+        select(
+            TaskModel,
+            RepositoryModel.full_name,
+            func.count(TaskModel.id).over().label("_total"),
+        )
+        .outerjoin(
+            RepositoryModel,
+            (TaskModel.repo_id == RepositoryModel.id)
+            & (RepositoryModel.org_id == org.id),
+        )
+        .where(*conditions)
+        .order_by(TaskModel.created_at.desc())
+        .offset(offset)
+        .limit(limit)
+    )
+    rows = (await db.execute(list_stmt)).all()
+
+    if rows:
+        total = int(rows[0][2])
+    elif offset == 0:
+        total = 0
+    else:
+        total = int(
+            (
+                await db.execute(select(func.count(TaskModel.id)).where(*conditions))
+            ).scalar_one()
+        )
+
+    # When unfiltered page 1 already contains all org tasks, derive counts locally
+    if not statuses and not search_term and offset == 0 and len(rows) < limit:
+        counts: dict[str, int] = {}
+        for task_row, _repo_name, _tot in rows:
+            counts[task_row.status] = counts.get(task_row.status, 0) + 1
+    else:
+        count_rows = (
             await db.execute(
-                select(RepositoryModel.id, RepositoryModel.full_name).where(
-                    RepositoryModel.org_id == org.id,
-                    RepositoryModel.id.in_(repo_ids),
+                select(TaskModel.status, func.count(TaskModel.id))
+                .where(
+                    TaskModel.org_id == org.id,
+                    TaskModel.deleted_at.is_(None),
                 )
+                .group_by(TaskModel.status)
             )
         ).all()
-        repo_names = {row[0]: row[1] for row in repo_rows}
-
-    count_rows = (
-        await db.execute(
-            select(TaskModel.status, func.count(TaskModel.id))
-            .where(
-                TaskModel.org_id == org.id,
-                TaskModel.deleted_at.is_(None),
-            )
-            .group_by(TaskModel.status)
-        )
-    ).all()
-    counts = {row[0]: int(row[1]) for row in count_rows}
+        counts = {row[0]: int(row[1]) for row in count_rows}
 
     items = [
         TaskListItemResponse(
             id=t.id,
             org_id=t.org_id,
             repo_id=t.repo_id,
-            repo_full_name=repo_names.get(t.repo_id, "unknown/repo"),
+            repo_full_name=repo_full_name or "unknown/repo",
             title=t.title,
             description=t.description,
             status=t.status,
@@ -258,7 +359,7 @@ async def list_tasks(
                 else datetime.now(UTC).isoformat()
             ),
         )
-        for t in tasks
+        for t, repo_full_name, _total in rows
     ]
 
     return TaskListResponse(
@@ -279,26 +380,21 @@ async def create_task(
     """Create and enqueue a new autonomous task."""
     org = await resolve_caller_org(caller, db, requested_org_id=payload.org_id)
 
-    repo_stmt = select(RepositoryModel).where(
-        RepositoryModel.id == payload.repo_id,
-        RepositoryModel.org_id == org.id,
-        RepositoryModel.deleted_at.is_(None),
-    )
-    repo = (await db.execute(repo_stmt)).scalar_one_or_none()
-    if not repo:
-        raise HTTPException(status_code=404, detail="Repository not found")
-
     task_repo = SqlAlchemyTaskRepository(db)
-    task = await task_repo.create_task(
-        org_id=org.id,
-        repo_id=payload.repo_id,
-        title=payload.title,
-        description=payload.description,
-        trigger_type="manual_console",
-        trigger_metadata={"clone_with_read_token": True},
-        base_branch=payload.base_branch,
-        created_by_user_id=caller.user_id,
-    )
+    try:
+        task = await task_repo.create_task(
+            org_id=org.id,
+            repo_id=payload.repo_id,
+            title=payload.title,
+            description=payload.description,
+            trigger_type="manual_console",
+            trigger_metadata={"clone_with_read_token": True},
+            base_branch=payload.base_branch,
+            created_by_user_id=caller.user_id,
+        )
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Repository not found") from exc
+
     await db.commit()
     await get_task_queue().enqueue_execute_task(org.id, task.id)
     return {"id": str(task.id), "status": task.status}
@@ -329,6 +425,10 @@ async def get_task(
         org.settings,
         repo_model.config if repo_model else None,
     )
+    effective_policy, _budget_source = PolicyEvaluator.apply_provider_budget(
+        effective_policy,
+        org_settings=org.settings,
+    )
 
     runs_stmt = (
         select(TaskRunModel)
@@ -340,10 +440,87 @@ async def get_task(
     )
     runs_models = (await db.execute(runs_stmt)).scalars().all()
 
-    review_repo = SqlAlchemyReviewIterationRepository(db)
+    iterations_by_run: dict[uuid.UUID, list[ReviewIterationModel]] = defaultdict(list)
+    sandbox_by_run: dict[uuid.UUID, SandboxRunModel] = {}
+    usage_model_by_run: dict[uuid.UUID, tuple[str, str]] = {}
+    if runs_models:
+        run_ids = [run.id for run in runs_models]
+        iter_stmt = (
+            select(ReviewIterationModel)
+            .where(
+                ReviewIterationModel.org_id == org.id,
+                ReviewIterationModel.task_run_id.in_(run_ids),
+            )
+            .order_by(ReviewIterationModel.cycle_number.asc())
+        )
+        for it in (await db.execute(iter_stmt)).scalars().all():
+            iterations_by_run[it.task_run_id].append(it)
+
+        sbx_rows = (
+            (
+                await db.execute(
+                    select(SandboxRunModel).where(
+                        SandboxRunModel.org_id == org.id,
+                        SandboxRunModel.task_run_id.in_(run_ids),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        sandbox_by_run = {s.task_run_id: s for s in sbx_rows}
+
+        usage_rows = (
+            await db.execute(
+                select(
+                    UsageEventModel.task_run_id,
+                    UsageEventModel.provider,
+                    UsageEventModel.model,
+                )
+                .where(
+                    UsageEventModel.org_id == org.id,
+                    UsageEventModel.task_run_id.in_(run_ids),
+                )
+                .order_by(UsageEventModel.created_at.desc())
+            )
+        ).all()
+        for u_run_id, u_prov, u_model in usage_rows:
+            if u_run_id is not None and u_run_id not in usage_model_by_run:
+                usage_model_by_run[u_run_id] = (str(u_prov), str(u_model))
+
+    model_cfg = await resolve_org_model_config(SqlAlchemyCredentialRepository(db), org)
+    fallback_sandbox_provider = resolve_active_sandbox_provider_name(org)
+    now_utc = datetime.now(UTC)
+
+    def _compute_run_timing(
+        run: TaskRunModel,
+    ) -> tuple[str | None, str | None, int | None]:
+        start_dt = run.started_at or run.created_at
+        if start_dt is None:
+            return None, None, None
+        if start_dt.tzinfo is None:
+            start_dt = start_dt.replace(tzinfo=UTC)
+        is_terminal = run.status in ("completed", "failed", "cancelled")
+        end_dt = run.completed_at or (run.updated_at if is_terminal else now_utc)
+        if end_dt is None:
+            end_dt = now_utc
+        if end_dt.tzinfo is None:
+            end_dt = end_dt.replace(tzinfo=UTC)
+        raw_secs = max(0, int((end_dt - start_dt).total_seconds()))
+        active_secs = max(0, raw_secs - max(0, run.paused_seconds))
+        return (
+            start_dt.isoformat(),
+            run.completed_at.isoformat() if run.completed_at else None,
+            active_secs,
+        )
+
     runs_data: list[TaskRunResponse] = []
     for run in runs_models:
-        iterations = await review_repo.list_by_task_run_id(org.id, run.id)
+        sbx = sandbox_by_run.get(run.id)
+        used_prov, used_model = usage_model_by_run.get(
+            run.id, (model_cfg.provider, model_cfg.model)
+        )
+        started_iso, completed_iso, elapsed_secs = _compute_run_timing(run)
         runs_data.append(
             TaskRunResponse(
                 id=run.id,
@@ -353,19 +530,28 @@ async def get_task(
                 tokens_used=run.tokens_used,
                 estimated_cost_cents=run.estimated_cost_cents,
                 paused_seconds=run.paused_seconds,
+                sandbox_provider=sbx.provider if sbx else fallback_sandbox_provider,
+                sandbox_id=sbx.sandbox_id if sbx else None,
+                agent_provider=used_prov,
+                agent_model=used_model,
+                started_at=started_iso,
+                completed_at=completed_iso,
+                elapsed_seconds=elapsed_secs,
                 review_iterations=[
                     ReviewIterationResponse(
                         id=it.id,
                         cycle_number=it.cycle_number,
                         verdict=it.verdict,
                         summary=it.summary,
-                        findings=it.findings,
+                        findings=it.findings or [],
                         blocking_count=it.blocking_count,
                         non_blocking_count=it.non_blocking_count,
                         diff_snapshot=it.diff_snapshot,
-                        created_at=it.created_at.isoformat() if it.created_at else None,
+                        created_at=(
+                            it.created_at.isoformat() if it.created_at else None
+                        ),
                     )
-                    for it in iterations
+                    for it in iterations_by_run[run.id]
                 ],
             )
         )
@@ -386,16 +572,40 @@ async def get_task(
     )
 
     latest_run = runs_models[-1] if runs_models else None
-    latest_cp = latest_run.checkpoint_state if latest_run else {}
+    latest_run_dto = runs_data[-1] if runs_data else None
+    is_fresh_rerun_queued = (
+        task.status == "queued"
+        and latest_run is not None
+        and latest_run.status in ("failed", "cancelled")
+    )
+    active_run = None if is_fresh_rerun_queued else latest_run
+    active_run_dto = None if is_fresh_rerun_queued else latest_run_dto
+    latest_cp = active_run.checkpoint_state if active_run else {}
     partial_diff = (
         latest_cp.get("partial_diff") if isinstance(latest_cp, dict) else None
     )
     budget_summary = BudgetSummaryResponse(
-        task_cost_cents=latest_run.estimated_cost_cents if latest_run else 0,
+        task_cost_cents=active_run.estimated_cost_cents if active_run else 0,
         max_task_cost_cents=effective_policy.max_task_cost_cents,
-        tokens_used=latest_run.tokens_used if latest_run else 0,
+        tokens_used=active_run.tokens_used if active_run else 0,
         partial_diff=partial_diff if isinstance(partial_diff, str) else None,
     )
+
+    workflow_events: list[dict[str, Any]] = []
+    if not is_fresh_rerun_queued:
+        (
+            _t_log,
+            live_events,
+            _t_lines,
+        ) = await get_event_streamer().get_stream_transcript(task_id)
+        if live_events:
+            workflow_events = live_events
+        elif active_run is not None:
+            archived_tx = await SqlAlchemyTaskTranscriptRepository(db).get_by_task(
+                org.id, task_id, task_run_id=active_run.id
+            )
+            if archived_tx and isinstance(archived_tx.events_json, list):
+                workflow_events = archived_tx.events_json
 
     return TaskDetailResponse(
         id=task.id,
@@ -422,6 +632,21 @@ async def get_task(
         ),
         pending_approval=pending_approval,
         budget_summary=budget_summary,
+        sandbox_provider=(
+            active_run_dto.sandbox_provider
+            if active_run_dto
+            else fallback_sandbox_provider
+        ),
+        sandbox_id=active_run_dto.sandbox_id if active_run_dto else None,
+        agent_provider=(
+            active_run_dto.agent_provider if active_run_dto else model_cfg.provider
+        ),
+        agent_model=(active_run_dto.agent_model if active_run_dto else model_cfg.model),
+        started_at=active_run_dto.started_at if active_run_dto else None,
+        completed_at=active_run_dto.completed_at if active_run_dto else None,
+        elapsed_seconds=active_run_dto.elapsed_seconds if active_run_dto else None,
+        failure_reason=active_run.failure_reason if active_run else None,
+        workflow_steps=_extract_workflow_steps(workflow_events, task.status),
         runs=runs_data,
     )
 
@@ -808,6 +1033,37 @@ async def decide_task_approval(
     )
 
 
+async def _terminate_active_sandbox_for_task(
+    db: AsyncSession,
+    org_id: uuid.UUID,
+    task_id: uuid.UUID,
+) -> None:
+    """Terminate an active sandbox associated with the latest run of a task."""
+    run_stmt = (
+        select(TaskRunModel)
+        .where(
+            TaskRunModel.task_id == task_id,
+            TaskRunModel.org_id == org_id,
+        )
+        .order_by(TaskRunModel.run_number.desc())
+        .limit(1)
+    )
+    run_model = (await db.execute(run_stmt)).scalar_one_or_none()
+    if run_model is None:
+        return
+
+    sbx_stmt = select(SandboxRunModel).where(
+        SandboxRunModel.task_run_id == run_model.id,
+        SandboxRunModel.org_id == org_id,
+    )
+    sbx_model = (await db.execute(sbx_stmt)).scalar_one_or_none()
+    if sbx_model and sbx_model.status == "active":
+        sbx_model.status = "terminated"
+        sbx_model.terminated_at = datetime.now(UTC)
+        sbx_model.updated_at = datetime.now(UTC)
+        await get_sandbox_registry().terminate_if_present(sbx_model.sandbox_id)
+
+
 @router.post("/{task_id}/abort", response_model=dict)
 async def abort_task(
     task_id: uuid.UUID,
@@ -827,25 +1083,7 @@ async def abort_task(
     except ConcurrencyError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    run_stmt = (
-        select(TaskRunModel)
-        .where(
-            TaskRunModel.task_id == task_id,
-            TaskRunModel.org_id == org.id,
-        )
-        .order_by(TaskRunModel.run_number.desc())
-        .limit(1)
-    )
-    run_model = (await db.execute(run_stmt)).scalar_one_or_none()
-    if run_model is not None:
-        sbx_stmt = select(SandboxRunModel).where(
-            SandboxRunModel.task_run_id == run_model.id,
-            SandboxRunModel.org_id == org.id,
-        )
-        sbx_model = (await db.execute(sbx_stmt)).scalar_one_or_none()
-        if sbx_model and sbx_model.status == "active":
-            sbx_model.status = "terminated"
-            await get_sandbox_registry().terminate_if_present(sbx_model.sandbox_id)
+    await _terminate_active_sandbox_for_task(db, org.id, task_id)
 
     intervention_repo = SqlAlchemyTaskInterventionRepository(db)
     audit_repo = SqlAlchemyAuditLogRepository(db)
@@ -883,6 +1121,132 @@ async def abort_task(
     return {"task_id": str(task_id), "status": "cancelled"}
 
 
+@router.post("/{task_id}/rerun", response_model=dict)
+async def rerun_task(
+    task_id: uuid.UUID,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    caller: Annotated[AuthUserContext, Depends(get_current_user)],
+    org_id: Annotated[uuid.UUID | None, Query()] = None,
+):
+    """Re-queue a failed or cancelled task for a fresh autonomous execution run."""
+    org, previous_task = await authorize_task_org(
+        task_id, caller, db, requested_org_id=org_id
+    )
+
+    task_repo = SqlAlchemyTaskRepository(db)
+    try:
+        updated_task = await task_repo.claim_rerun(org.id, task_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ConcurrencyError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    await SqlAlchemyAuditLogRepository(db).record_event(
+        org_id=org.id,
+        actor_type="user",
+        actor_id=caller.user_id_str,
+        action="task_rerun",
+        target_type="task",
+        target_id=task_id,
+        payload_after={
+            "previous_status": previous_task.status,
+            "new_status": updated_task.status,
+            "rerun_by": caller.user_id_str,
+        },
+    )
+
+    streamer = get_event_streamer()
+    await streamer.clear_stream(task_id)
+    await streamer.append_event(
+        task_id,
+        "task.log",
+        {
+            "chunk": (
+                "\u001b[36m[task:rerun]\u001b[0m Task re-queued by operator; "
+                "starting a fresh run...\n"
+            )
+        },
+    )
+    await streamer.append_event(
+        task_id,
+        "task.status",
+        {
+            "status": "queued",
+            "failure_reason": None,
+            "reason": "Task re-queued for execution",
+        },
+    )
+    await streamer.append_event(
+        task_id,
+        "task.meta",
+        {
+            "sandbox_provider": resolve_active_sandbox_provider_name(org),
+            "sandbox_id": None,
+            "started_at": None,
+        },
+    )
+
+    await db.commit()
+    await get_task_queue().enqueue_execute_task(org.id, task_id)
+    return {
+        "id": str(task_id),
+        "task_id": str(task_id),
+        "status": updated_task.status,
+    }
+
+
+@router.delete("/{task_id}", response_model=dict)
+async def delete_task(
+    task_id: uuid.UUID,
+    db: Annotated[AsyncSession, Depends(get_db)],
+    caller: Annotated[AuthUserContext, Depends(get_current_user)],
+    org_id: Annotated[uuid.UUID | None, Query()] = None,
+):
+    """Soft-delete a task scoped to the active organization, cancelling active runs."""
+    org, task = await authorize_task_org(task_id, caller, db, requested_org_id=org_id)
+
+    task_repo = SqlAlchemyTaskRepository(db)
+    was_active = task.status not in ("completed", "failed", "cancelled")
+    if was_active:
+        try:
+            await task_repo.claim_abort(org.id, task_id)
+        except ConcurrencyError:
+            pass
+        await _terminate_active_sandbox_for_task(db, org.id, task_id)
+
+    try:
+        await task_repo.soft_delete(org.id, task_id)
+    except NotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    await SqlAlchemyAuditLogRepository(db).record_event(
+        org_id=org.id,
+        actor_type="user",
+        actor_id=caller.user_id_str,
+        action="task_deleted",
+        target_type="task",
+        target_id=task_id,
+        payload_after={
+            "title": task.title,
+            "previous_status": task.status,
+        },
+    )
+
+    if was_active:
+        await get_event_streamer().append_event(
+            task_id,
+            "task.status",
+            {
+                "status": "cancelled",
+                "reason": "Task deleted",
+                "aborted_by": caller.user_id_str,
+            },
+        )
+
+    await db.commit()
+    return {"task_id": str(task_id), "status": "deleted"}
+
+
 @router.get("/{task_id}/transcript", response_model=TranscriptResponse)
 async def get_task_transcript(
     task_id: uuid.UUID,
@@ -892,10 +1256,44 @@ async def get_task_transcript(
     run_id: Annotated[uuid.UUID | None, Query()] = None,
 ):
     """Retrieve historical archived transcript or in flight accumulated logs."""
-    org, _task = await authorize_task_org(task_id, caller, db, requested_org_id=org_id)
+    org, task = await authorize_task_org(task_id, caller, db, requested_org_id=org_id)
 
     transcript_repo = SqlAlchemyTaskTranscriptRepository(db)
-    archived = await transcript_repo.get_by_task(org.id, task_id, task_run_id=run_id)
+    target_run_id = run_id
+    latest_run = None
+    if target_run_id is None:
+        latest_run = (
+            await db.execute(
+                select(TaskRunModel)
+                .where(
+                    TaskRunModel.task_id == task_id,
+                    TaskRunModel.org_id == org.id,
+                )
+                .order_by(TaskRunModel.run_number.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+        if latest_run is not None:
+            target_run_id = latest_run.id
+
+    is_fresh_rerun_queued = (
+        run_id is None
+        and task.status == "queued"
+        and latest_run is not None
+        and latest_run.status in ("failed", "cancelled")
+    )
+
+    archived = (
+        None
+        if is_fresh_rerun_queued
+        else (
+            await transcript_repo.get_by_task(
+                org.id, task_id, task_run_id=target_run_id
+            )
+            if target_run_id is not None
+            else await transcript_repo.get_by_task(org.id, task_id)
+        )
+    )
 
     if archived:
         try:

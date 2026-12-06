@@ -69,7 +69,7 @@ export function ProfileSecurityModal({
   onUserUpdated,
 }: ProfileSecurityModalProps) {
   const router = useRouter();
-  const { providers } = useAuthProviders();
+  const { providers } = useAuthProviders(open);
 
   const [loading, setLoading] = React.useState(false);
   const [me, setMe] = React.useState<AuthMePayload | null>(
@@ -461,7 +461,10 @@ export function ProfileSecurityModal({
                       </div>
                       <div className="text-[11px] font-mono text-muted-foreground">
                         IP: {sess.ip_address || "unknown"} · Last seen{" "}
-                        {new Date(sess.last_seen_at).toLocaleString()}
+                        {new Date(sess.last_seen_at).toLocaleString("en-US", {
+                          timeZone: "UTC",
+                        })}{" "}
+                        UTC
                       </div>
                     </div>
                     {!sess.is_current && (

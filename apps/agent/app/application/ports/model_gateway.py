@@ -17,6 +17,9 @@ class ForgeResult:
     model: str = "claude-sonnet-4"
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    requested_model: str | None = None
+    provider_cost_usd: float | None = None
+    is_free_model: bool = False
 
 
 @dataclass(slots=True)
@@ -43,6 +46,9 @@ class ReviewerResult:
     model: str = "claude-sonnet-4"
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    requested_model: str | None = None
+    provider_cost_usd: float | None = None
+    is_free_model: bool = False
 
 
 class ForgeAgent(Protocol):

@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.services.sandbox_workspace import SandboxWorkspace
 from app.core.config import settings
+from app.domain.exceptions import ValidationError
 from app.infrastructure.github.github_service import GitHubService
 from app.infrastructure.llm.agents import ForgeCoderAgent, ReviewerCriticAgent
 from app.infrastructure.llm.client import LLMChatClient
@@ -475,3 +476,112 @@ async def test_github_pat_endpoints_and_real_pr_flow(
             "pr_url": "https://github.com/pawan/demo/pull/7",
             "pr_number": 7,
         }
+
+        # Empty changes with a real token must fail cleanly rather than skipping push
+        with pytest.raises(ValidationError):
+            await gh.push_branch(
+                "pawan/demo",
+                "fix/empty",
+                "fix: empty",
+                tok,
+                changed_files={},
+                deleted_files=[],
+            )
+
+
+@pytest.mark.asyncio
+async def test_reasoning_think_json_and_duplicate_read_guard():
+    """Verify <think> JSON stripping, duplicate read nudging, and empty-diff guard."""
+    from app.infrastructure.llm.client import extract_json_object
+
+    raw_reasoning_reply = (
+        "<think>\n"
+        "Need to check import { Navbar } from './Navbar'; const x = { a: 1 };\n"
+        "</think>\n"
+        '{"action": "read_file", "path": "frontend/src/components/layout/ Navbar.tsx"}'
+    )
+    parsed = extract_json_object(raw_reasoning_reply)
+    assert parsed == {
+        "action": "read_file",
+        "path": "frontend/src/components/layout/ Navbar.tsx",
+    }
+
+    provider = MockSandboxProvider()
+    org_id = uuid.uuid4()
+    task_id = uuid.uuid4()
+    session = await provider.create_sandbox(org_id, task_id)
+    try:
+        await session.write_file(
+            "frontend/src/components/layout/Navbar.tsx",
+            "export function Navbar() { return null; }\n",
+        )
+        workspace = SandboxWorkspace(session, task_id)
+        prompts_seen: list[list[dict[str, str]]] = []
+        turn = 0
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            nonlocal turn
+            turn += 1
+            body = json.loads(request.content.decode("utf-8"))
+            prompts_seen.append(body["messages"])
+            if turn <= 2:
+                reply = json.dumps(
+                    {
+                        "action": "read_file",
+                        "path": "frontend/src/components/layout/ Navbar.tsx",
+                    }
+                )
+            elif turn == 3:
+                reply = json.dumps(
+                    {
+                        "action": "write_file",
+                        "path": "frontend/src/components/layout/Navbar.tsx",
+                        "content": "export function Navbar() { return <nav />; }\n",
+                    }
+                )
+            else:
+                reply = json.dumps({"action": "finish", "summary": "Updated Navbar"})
+            return httpx.Response(
+                200,
+                json={
+                    "model": "nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+                    "choices": [{"message": {"content": reply}}],
+                    "usage": {"prompt_tokens": 50, "completion_tokens": 20, "cost": 0},
+                },
+            )
+
+        async with httpx.AsyncClient(
+            transport=httpx.MockTransport(handler)
+        ) as http_client:
+            llm_client = LLMChatClient(http_client=http_client)
+            forge = ForgeCoderAgent(
+                api_key="sk-or-v1-real",
+                model="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+                provider="openrouter",
+                llm_client=llm_client,
+            )
+            res = await forge.run_cycle(
+                {"title": "Update Navbar", "description": "Edit navbar"},
+                None,
+                workspace,
+            )
+            assert res.completed is True
+            assert res.is_free_model is True
+            # Turn 2 duplicate read was intercepted with an explicit edit nudge
+            assert "already read" in prompts_seen[2][-1]["content"].lower()
+
+            reviewer = ReviewerCriticAgent(
+                api_key="sk-or-v1-real",
+                model="nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free",
+                provider="openrouter",
+                llm_client=llm_client,
+            )
+            empty_review = await reviewer.evaluate(
+                {"title": "Empty diff test", "description": "No edits"},
+                "",
+                "",
+            )
+            assert empty_review.verdict == "changes_requested"
+            assert empty_review.blocking_count == 1
+    finally:
+        await session.terminate()

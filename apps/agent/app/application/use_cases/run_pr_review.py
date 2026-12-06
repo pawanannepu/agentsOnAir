@@ -18,6 +18,7 @@ from app.application.services.context_budget_allocator import ContextBudgetAlloc
 from app.application.services.model_provider_resolver import resolve_org_model_config
 from app.application.services.symbol_indexer import SymbolIndexer
 from app.application.services.usage_tracker import UsageTracker
+from app.core.pricing import is_free_model_id
 from app.domain.entities.organization import Organization
 from app.domain.entities.pull_request_review import PullRequestReview
 from app.domain.services.policy_evaluator import PolicyEvaluator
@@ -114,22 +115,36 @@ class RunPRReviewUseCase:
             except Exception:
                 org = None
                 org_settings = None
+        is_free_review = False
         if (
             not self._has_explicit_reviewer_node
             and org is not None
             and self._credential_repo is not None
         ):
             model_cfg = await resolve_org_model_config(self._credential_repo, org)
+            configured_is_free = (
+                bool(org.settings.get("llm_model_is_free"))
+                and org.settings.get("llm_model") == model_cfg.model
+            )
+            is_free_review = configured_is_free or is_free_model_id(model_cfg.model)
             self._reviewer_node = CodeReviewAnalyzerNode(
                 api_key=model_cfg.api_key,
                 model=model_cfg.model,
                 provider=model_cfg.provider,
+                default_is_free=configured_is_free,
             )
         policy = self._policy_evaluator.merge_policy(org_settings, repo.config)
+        policy, _budget_source = self._policy_evaluator.apply_provider_budget(
+            policy, org_settings=org_settings
+        )
 
         try:
             if self._usage_tracker is not None:
-                preflight = await self._usage_tracker.check_preflight(org_id, policy)
+                preflight = await self._usage_tracker.check_preflight(
+                    org_id,
+                    policy,
+                    is_free_model=is_free_review,
+                )
                 if preflight == "budget_exceeded":
                     duration_ms = int((time.time() - start_time) * 1000)
                     failed_review = await self._pr_review_repo.update_status(
@@ -227,6 +242,9 @@ class RunPRReviewUseCase:
                     policy=policy,
                     task_id=review.task_id,
                     pr_review_id=review_id,
+                    provider_cost_usd=analysis.provider_cost_usd,
+                    requested_model=analysis.requested_model,
+                    is_free_model=analysis.is_free_model or is_free_review,
                 )
 
             # Store findings and attach persisted IDs for comment backfill

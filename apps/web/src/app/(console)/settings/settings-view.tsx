@@ -11,6 +11,7 @@ import {
   Loader2,
   DollarSign,
   Network,
+  Building2,
 } from "lucide-react";
 import {
   Card,
@@ -37,14 +38,25 @@ import { OrgReviewGuidelinesCard } from "@/components/settings/org-review-guidel
 import { ModelProvidersCard } from "@/components/settings/model-providers-card";
 import { GitHubAccessCard } from "@/components/settings/github-access-card";
 import {
+  SandboxProviderSection,
+  type SandboxProviderType,
+} from "@/components/settings/sandbox-provider-section";
+import {
   OrgIdentityAndDangerPanel,
   OrgInvitationsPanel,
   OrgMembersPanel,
+  type OrgSummary,
 } from "@/components/settings/org-admin-panels";
+import {
+  AddOrganizationDialog,
+  OrgWorkspacesPanel,
+} from "@/components/settings/org-workspaces-panel";
 
 export interface SettingsViewProps {
   canPersistToApi?: boolean;
   isAdmin?: boolean;
+  activeOrgId?: string | null;
+  initialOrganizations?: OrgSummary[];
   getToken?: () => Promise<string | null>;
 }
 
@@ -87,9 +99,18 @@ function formatCents(cents: number): string {
 export function SettingsView({
   canPersistToApi = false,
   isAdmin = true,
+  activeOrgId = null,
+  initialOrganizations = [],
   getToken,
 }: SettingsViewProps) {
-  const [provider, setProvider] = React.useState("e2b");
+  const [addOrgOpen, setAddOrgOpen] = React.useState(false);
+  const [orgReloadNonce, setOrgReloadNonce] = React.useState(0);
+  const [localOrgs, setLocalOrgs] =
+    React.useState<OrgSummary[]>(initialOrganizations);
+  const [localActiveOrgId, setLocalActiveOrgId] = React.useState<string | null>(
+    activeOrgId ?? initialOrganizations[0]?.id ?? null
+  );
+  const [provider, setProvider] = React.useState<SandboxProviderType>("docker");
   const [timeoutMinutes, setTimeoutMinutes] = React.useState("10");
   const [protectedBranches, setProtectedBranches] = React.useState(
     "main, master, release/*"
@@ -116,10 +137,48 @@ export function SettingsView({
     total_cost_cents: number;
     max_monthly_org_cost_cents: number;
     remaining_cents: number;
+    max_task_cost_cents?: number;
+    budget_source?: string;
+    active_provider?: string | null;
+    active_model?: string | null;
+    is_free_tier?: boolean;
+    provider_key_limit_usd?: number | null;
+    provider_key_usage_usd?: number | null;
+    provider_key_remaining_usd?: number | null;
+    provider_account_credits_usd?: number | null;
+    provider_account_remaining_usd?: number | null;
   } | null>(null);
   const [isSaving, setIsSaving] = React.useState(false);
 
   useBreadcrumbs([{ label: "Settings" }]);
+
+  const refreshUsageSummary = React.useCallback(async () => {
+    if (!canPersistToApi || !isAdmin) return;
+    try {
+      const usageRes = await agentFetchJson<{
+        billing_month: string;
+        total_tokens: number;
+        total_cost_cents: number;
+        max_monthly_org_cost_cents: number;
+        remaining_cents: number;
+        max_task_cost_cents?: number;
+        budget_source?: string;
+        active_provider?: string | null;
+        active_model?: string | null;
+        is_free_tier?: boolean;
+        provider_key_limit_usd?: number | null;
+        provider_key_usage_usd?: number | null;
+        provider_key_remaining_usd?: number | null;
+        provider_account_credits_usd?: number | null;
+        provider_account_remaining_usd?: number | null;
+      }>("/api/v1/organizations/usage", { getToken });
+      if (usageRes.ok) {
+        setUsage(usageRes.data);
+      }
+    } catch {
+      // Ignore transient refresh failure
+    }
+  }, [canPersistToApi, getToken, isAdmin]);
 
   React.useEffect(() => {
     if (!canPersistToApi || !isAdmin) {
@@ -151,12 +210,26 @@ export function SettingsView({
             total_cost_cents: number;
             max_monthly_org_cost_cents: number;
             remaining_cents: number;
+            max_task_cost_cents?: number;
+            budget_source?: string;
+            active_provider?: string | null;
+            active_model?: string | null;
+            is_free_tier?: boolean;
+            provider_key_limit_usd?: number | null;
+            provider_key_usage_usd?: number | null;
+            provider_key_remaining_usd?: number | null;
+            provider_account_credits_usd?: number | null;
+            provider_account_remaining_usd?: number | null;
           }>("/api/v1/organizations/usage", { getToken }),
         ]);
 
         if (settingsRes.ok && active && settingsRes.data.settings) {
           const s = settingsRes.data.settings;
-          if (s.sandbox_provider === "e2b" || s.sandbox_provider === "docker") {
+          if (
+            s.sandbox_provider === "e2b" ||
+            s.sandbox_provider === "docker" ||
+            s.sandbox_provider === "remote_http"
+          ) {
             setProvider(s.sandbox_provider);
           }
           if (typeof s.timeout_minutes === "number") {
@@ -273,25 +346,74 @@ export function SettingsView({
     usage?.max_monthly_org_cost_cents ??
     Math.max(1, Number(maxMonthlyOrgCostCents) || 10000);
   const monthlyUsed = usage?.total_cost_cents ?? 0;
-  const spendPct = Math.min(100, Math.round((monthlyUsed / monthlyCap) * 100));
+  const monthlyRemaining =
+    usage?.remaining_cents ?? Math.max(0, monthlyCap - monthlyUsed);
+  const spendPct =
+    monthlyCap <= 0
+      ? monthlyUsed > 0
+        ? 100
+        : 0
+      : Math.min(100, Math.round((monthlyUsed / monthlyCap) * 100));
+
+  const handleOrganizationCreated = (created: OrgSummary) => {
+    if (!canPersistToApi) {
+      setLocalOrgs((prev) => [...prev, created]);
+      setLocalActiveOrgId(created.id);
+    } else {
+      setLocalActiveOrgId(created.id);
+      setOrgReloadNonce((n) => n + 1);
+    }
+  };
 
   if (!isAdmin) {
     return (
       <div className="space-y-6 max-w-4xl">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-foreground">
-            Workspace Settings
-          </h1>
-          <p className="text-sm text-muted-foreground mt-0.5">
-            Read only organization summary and membership controls. Admin
-            settings require <code className="font-mono">org:admin</code>.
-          </p>
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight text-foreground">
+              Workspace Settings
+            </h1>
+            <p className="text-sm text-muted-foreground mt-0.5">
+              Read only organization summary and membership controls. Admin
+              settings require <code className="font-mono">org:admin</code>.
+            </p>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => setAddOrgOpen(true)}
+            className="gap-1.5 shrink-0"
+          >
+            <Building2 className="h-4 w-4" aria-hidden="true" />
+            <span>+ Add Organization</span>
+          </Button>
         </div>
+
+        <OrgWorkspacesPanel
+          canPersistToApi={canPersistToApi}
+          activeOrgId={localActiveOrgId}
+          initialOrganizations={localOrgs}
+          reloadNonce={orgReloadNonce}
+          onOpenAddDialog={() => setAddOrgOpen(true)}
+          onOrganizationsSynced={(nextOrgs, nextActiveId) => {
+            if (!canPersistToApi) {
+              setLocalOrgs(nextOrgs);
+              setLocalActiveOrgId(nextActiveId);
+            }
+          }}
+        />
 
         <OrgIdentityAndDangerPanel
           canPersistToApi={canPersistToApi}
           getToken={getToken}
           isAdmin={false}
+        />
+
+        <AddOrganizationDialog
+          open={addOrgOpen}
+          onOpenChange={setAddOrgOpen}
+          canPersistToApi={canPersistToApi}
+          onOrganizationCreated={handleOrganizationCreated}
         />
       </div>
     );
@@ -299,20 +421,32 @@ export function SettingsView({
 
   return (
     <div className="space-y-6 max-w-4xl">
-      <div>
-        <h1 className="text-2xl font-bold tracking-tight text-foreground">
-          Workspace Settings
-        </h1>
-        <p className="text-sm text-muted-foreground mt-0.5">
-          Configure organization identity, AI model provider keys, members,
-          invitations, execution sandboxes, branch protection, and spending
-          caps.
-        </p>
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight text-foreground">
+            Workspace Settings
+          </h1>
+          <p className="text-sm text-muted-foreground mt-0.5">
+            Configure organization identity, AI model provider keys, members,
+            invitations, execution sandboxes, branch protection, and spending
+            caps.
+          </p>
+        </div>
+        <Button
+          type="button"
+          size="sm"
+          onClick={() => setAddOrgOpen(true)}
+          className="gap-1.5 shrink-0"
+        >
+          <Building2 className="h-4 w-4" aria-hidden="true" />
+          <span>+ Add Organization</span>
+        </Button>
       </div>
 
       <Tabs defaultValue="general" className="w-full space-y-6">
         <TabsList>
           <TabsTrigger value="general">General</TabsTrigger>
+          <TabsTrigger value="organizations">Organizations</TabsTrigger>
           <TabsTrigger value="members">Members</TabsTrigger>
           <TabsTrigger value="invitations">Invitations</TabsTrigger>
         </TabsList>
@@ -327,11 +461,27 @@ export function SettingsView({
           {/* Monthly Organization Spend Meter */}
           <Card>
             <CardHeader className="pb-3">
-              <CardTitle className="text-base flex items-center gap-2">
-                <DollarSign className="h-4 w-4 text-emerald-400" />
-                Monthly Organization Spend (
-                {usage?.billing_month ?? "Current UTC"})
-              </CardTitle>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <CardTitle className="text-base flex items-center gap-2">
+                  <DollarSign className="h-4 w-4 text-emerald-400" />
+                  Monthly Organization Spend (
+                  {usage?.billing_month ?? "Current UTC"})
+                </CardTitle>
+                {usage?.budget_source === "provider_key" && (
+                  <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] text-emerald-300">
+                    {monthlyCap === 0
+                      ? "Free Tier ($0.00 Key Limit)"
+                      : `Synced from ${usage.active_provider ?? "Provider"} Key`}
+                  </span>
+                )}
+                {usage?.budget_source === "manual_budget" && (
+                  <span className="rounded-full border border-blue-500/40 bg-blue-500/10 px-2 py-0.5 font-mono text-[11px] text-blue-300">
+                    {monthlyCap === 0
+                      ? "Free Models Only ($0.00 Budget)"
+                      : "Model Budget Filter"}
+                  </span>
+                )}
+              </div>
               <CardDescription className="text-xs">
                 Real time aggregated LLM spend across autonomous tasks and pull
                 request reviews.
@@ -344,10 +494,46 @@ export function SettingsView({
                   cap
                 </span>
                 <span className="text-muted-foreground">
-                  {(usage?.total_tokens ?? 0).toLocaleString()} tokens ·{" "}
-                  {formatCents(Math.max(0, monthlyCap - monthlyUsed))} remaining
+                  {(usage?.total_tokens ?? 0).toLocaleString("en-US")} tokens ·{" "}
+                  {formatCents(monthlyRemaining)} remaining
                 </span>
               </div>
+              {(typeof usage?.provider_key_limit_usd === "number" ||
+                typeof usage?.provider_account_credits_usd === "number") && (
+                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-[11px] text-muted-foreground">
+                  {typeof usage?.provider_key_limit_usd === "number" && (
+                    <span>
+                      Key Budget:{" "}
+                      {`$${usage.provider_key_limit_usd.toFixed(2)}`}
+                    </span>
+                  )}
+                  {typeof usage?.provider_key_usage_usd === "number" && (
+                    <span>
+                      Key Usage:{" "}
+                      {usage.provider_key_usage_usd > 0 &&
+                      usage.provider_key_usage_usd < 0.01
+                        ? `$${usage.provider_key_usage_usd.toFixed(4)}`
+                        : `$${usage.provider_key_usage_usd.toFixed(2)}`}
+                    </span>
+                  )}
+                  {typeof usage?.provider_key_remaining_usd === "number" && (
+                    <span>
+                      Key Remaining:{" "}
+                      {`$${usage.provider_key_remaining_usd.toFixed(2)}`}
+                    </span>
+                  )}
+                  {typeof usage?.provider_account_credits_usd === "number" && (
+                    <span>
+                      Account Credits:{" "}
+                      {`$${(
+                        usage.provider_account_remaining_usd ??
+                        usage.provider_account_credits_usd
+                      ).toFixed(2)}`}{" "}
+                      / {`$${usage.provider_account_credits_usd.toFixed(2)}`}
+                    </span>
+                  )}
+                </div>
+              )}
               <div
                 role="progressbar"
                 aria-label="Monthly organization spend"
@@ -373,6 +559,9 @@ export function SettingsView({
           <ModelProvidersCard
             canPersistToApi={canPersistToApi}
             getToken={getToken}
+            onBudgetStateChanged={() => {
+              void refreshUsageSummary();
+            }}
           />
 
           <GitHubAccessCard
@@ -394,36 +583,14 @@ export function SettingsView({
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
-                <div className="space-y-2">
-                  <label
-                    htmlFor="sandbox-provider-select"
-                    className="text-xs font-medium text-foreground"
-                  >
-                    Primary Execution Runtime
-                  </label>
-                  <Select value={provider} onValueChange={setProvider}>
-                    <SelectTrigger
-                      id="sandbox-provider-select"
-                      className="w-full sm:w-80"
-                    >
-                      <SelectValue placeholder="Select sandbox runtime" />
-                    </SelectTrigger>
-                    <SelectContent>
-                      <SelectItem value="e2b">
-                        E2B Firecracker microVM (Recommended)
-                      </SelectItem>
-                      <SelectItem value="docker">
-                        Local Docker Engine (Fallback)
-                      </SelectItem>
-                    </SelectContent>
-                  </Select>
-                  <p className="text-[11px] text-muted-foreground">
-                    E2B creates isolated hardware virtual machines with
-                    dedicated kernel and memory boundaries.
-                  </p>
-                </div>
+                <SandboxProviderSection
+                  provider={provider}
+                  onProviderChange={setProvider}
+                  canPersistToApi={canPersistToApi}
+                  getToken={getToken}
+                />
 
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2 border-t border-border/60">
                   <div className="space-y-2">
                     <label
                       htmlFor="timeout-minutes"
@@ -483,6 +650,28 @@ export function SettingsView({
                 </CardDescription>
               </CardHeader>
               <CardContent className="space-y-4">
+                {(usage?.budget_source === "provider_key" ||
+                  usage?.budget_source === "manual_budget") && (
+                  <p className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+                    Effective runtime cap is{" "}
+                    <span className="font-mono font-semibold">
+                      {formatCents(monthlyCap)}/month
+                    </span>{" "}
+                    and{" "}
+                    <span className="font-mono font-semibold">
+                      {formatCents(
+                        usage.max_task_cost_cents ??
+                          (Number(maxTaskCostCents) || 0)
+                      )}
+                      /task
+                    </span>{" "}
+                    from{" "}
+                    {usage.budget_source === "provider_key"
+                      ? `your ${usage.active_provider ?? "provider"} API key limit`
+                      : "your active Model Budget Filter"}
+                    .
+                  </p>
+                )}
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
                   <div className="space-y-2">
                     <label
@@ -713,6 +902,22 @@ export function SettingsView({
           />
         </TabsContent>
 
+        <TabsContent value="organizations">
+          <OrgWorkspacesPanel
+            canPersistToApi={canPersistToApi}
+            activeOrgId={localActiveOrgId}
+            initialOrganizations={localOrgs}
+            reloadNonce={orgReloadNonce}
+            onOpenAddDialog={() => setAddOrgOpen(true)}
+            onOrganizationsSynced={(nextOrgs, nextActiveId) => {
+              if (!canPersistToApi) {
+                setLocalOrgs(nextOrgs);
+                setLocalActiveOrgId(nextActiveId);
+              }
+            }}
+          />
+        </TabsContent>
+
         <TabsContent value="members">
           <OrgMembersPanel
             canPersistToApi={canPersistToApi}
@@ -727,6 +932,13 @@ export function SettingsView({
           />
         </TabsContent>
       </Tabs>
+
+      <AddOrganizationDialog
+        open={addOrgOpen}
+        onOpenChange={setAddOrgOpen}
+        canPersistToApi={canPersistToApi}
+        onOrganizationCreated={handleOrganizationCreated}
+      />
     </div>
   );
 }
