@@ -91,21 +91,21 @@ function SignInForm() {
 
   return (
     <div className="w-full space-y-6">
-      <div className="text-center space-y-1.5">
-        <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-[11px] font-mono text-emerald-400 mb-1">
+      <div className="space-y-3">
+        <div className="eyebrow inline-flex items-center gap-2 text-signal-400">
           <Lock className="h-3 w-3" aria-hidden="true" />
           <span>Self Hosted Access</span>
         </div>
-        <h1 className="text-xl font-bold tracking-tight text-foreground">
+        <h1 className="font-display text-[2.3rem] text-foreground sm:text-[2.6rem]">
           Sign in to agentsOnAir
         </h1>
-        <p className="text-xs text-muted-foreground">
+        <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">
           Access your organization workspaces, autonomous tasks, and code
           reviews.
         </p>
       </div>
 
-      <Card className="w-full border-border bg-card shadow-xl">
+      <Card className="w-full border-border bg-card/85 shadow-[0_30px_70px_-30px_oklch(0%_0_0/0.9),inset_0_1px_0_oklch(100%_0_0/0.04)]">
         <CardHeader className="pb-4">
           <CardTitle className="text-base">Workspace Sign In</CardTitle>
           <CardDescription>
@@ -161,7 +161,7 @@ function SignInForm() {
                 </label>
                 <Link
                   href="/forgot-password"
-                  className="text-xs text-emerald-400 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
+                  className="text-xs text-signal-400 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring rounded"
                 >
                   Forgot password?
                 </Link>
@@ -207,7 +207,7 @@ function SignInForm() {
             <span>New to this server?</span>
             <Link
               href={signUpHref}
-              className="ml-1.5 font-medium text-emerald-400 hover:underline"
+              className="ml-1.5 font-medium text-signal-400 hover:underline"
             >
               Create an account
             </Link>

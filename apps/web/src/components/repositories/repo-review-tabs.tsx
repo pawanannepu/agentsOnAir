@@ -775,7 +775,7 @@ export function RepoLearnedPreferencesTab({
               >
                 <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
-                    <code className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[11px] text-foreground">
+                    <code className="rounded bg-stone-900 px-1.5 py-0.5 font-mono text-[11px] text-foreground">
                       {pref.pattern_key}
                     </code>
                     <Badge

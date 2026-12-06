@@ -378,7 +378,7 @@ export function SandboxProviderSection({
         ) : (
           <Badge
             variant="outline"
-            className="text-[10px] font-mono border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+            className="text-[10px] font-mono border-signal-500/30 bg-signal-500/10 text-signal-300"
           >
             Active:{" "}
             {provider === "docker"
@@ -403,13 +403,13 @@ export function SandboxProviderSection({
           className={cn(
             "text-left rounded-md border p-3.5 transition-colors cursor-pointer",
             isLocalSelected
-              ? "border-emerald-500/50 bg-emerald-500/[0.06]"
+              ? "border-signal-500/50 bg-signal-500/[0.06]"
               : "border-border bg-background/40 hover:border-border/80"
           )}
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Container className="h-4 w-4 text-emerald-400 shrink-0" />
+              <Container className="h-4 w-4 text-signal-400 shrink-0" />
               <span className="text-xs font-semibold text-foreground">
                 Local Docker Engine
               </span>
@@ -417,7 +417,7 @@ export function SandboxProviderSection({
             {isLocalSelected && (
               <Badge
                 variant="outline"
-                className="text-[10px] border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                className="text-[10px] border-signal-500/40 bg-signal-500/15 text-signal-300"
               >
                 Selected
               </Badge>
@@ -436,13 +436,13 @@ export function SandboxProviderSection({
           className={cn(
             "text-left rounded-md border p-3.5 transition-colors cursor-pointer",
             !isLocalSelected
-              ? "border-emerald-500/50 bg-emerald-500/[0.06]"
+              ? "border-signal-500/50 bg-signal-500/[0.06]"
               : "border-border bg-background/40 hover:border-border/80"
           )}
         >
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Globe className="h-4 w-4 text-sky-400 shrink-0" />
+              <Globe className="h-4 w-4 text-stone-300 shrink-0" />
               <span className="text-xs font-semibold text-foreground">
                 External Provider
               </span>
@@ -450,7 +450,7 @@ export function SandboxProviderSection({
             {!isLocalSelected && (
               <Badge
                 variant="outline"
-                className="text-[10px] border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                className="text-[10px] border-signal-500/40 bg-signal-500/15 text-signal-300"
               >
                 Selected
               </Badge>
@@ -468,7 +468,7 @@ export function SandboxProviderSection({
         <div className="rounded-md border border-border/80 bg-background/40 p-4 space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Server className="h-3.5 w-3.5 text-emerald-400" />
+              <Server className="h-3.5 w-3.5 text-signal-400" />
               <span className="text-xs font-medium text-foreground">
                 Local Container Settings
               </span>
@@ -568,7 +568,7 @@ export function SandboxProviderSection({
             {currentExternalStatus?.configured ? (
               <Badge
                 variant="outline"
-                className="text-[10px] border-emerald-500/40 bg-emerald-500/10 text-emerald-300 flex items-center gap-1"
+                className="text-[10px] border-signal-500/40 bg-signal-500/10 text-signal-300 flex items-center gap-1"
               >
                 <ShieldCheck className="h-3 w-3" />
                 Encrypted Key v{currentExternalStatus.key_version ?? 1}
@@ -837,7 +837,7 @@ export function SandboxProviderSection({
           className={cn(
             "rounded-md border px-3 py-2 text-xs flex items-start gap-2",
             testResult.ok
-              ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300"
+              ? "border-signal-500/30 bg-signal-500/10 text-signal-300"
               : "border-red-500/30 bg-red-500/10 text-red-300"
           )}
         >

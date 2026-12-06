@@ -77,14 +77,14 @@ export function CommandDialog({ open, onOpenChange }: CommandDialogProps) {
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="overflow-hidden p-0 shadow-2xl border-border bg-card max-w-xl">
+      <DialogContent className="overflow-hidden p-0 border-border bg-popover max-w-xl">
         <DialogTitle className="sr-only">Command Palette</DialogTitle>
-        <CommandPrimitive className="flex h-full w-full flex-col overflow-hidden rounded-xl bg-card text-card-foreground">
+        <CommandPrimitive className="flex h-full w-full flex-col overflow-hidden rounded-xl bg-popover text-popover-foreground">
           <div className="flex items-center border-b border-border px-3">
             <Search className="mr-2 h-4 w-4 shrink-0 text-muted-foreground" />
             <CommandPrimitive.Input
               placeholder="Type a command or search tasks..."
-              className="flex h-11 w-full rounded-md bg-transparent py-3 text-sm outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50"
+              className="flex h-12 w-full rounded-md bg-transparent py-3 text-[15px] outline-none placeholder:text-muted-foreground disabled:cursor-not-allowed disabled:opacity-50"
             />
           </div>
 
@@ -96,41 +96,41 @@ export function CommandDialog({ open, onOpenChange }: CommandDialogProps) {
             {/* Quick Navigation Group */}
             <CommandPrimitive.Group
               heading="Navigation"
-              className="text-muted-foreground px-2 py-1.5 font-semibold text-[11px]"
+              className="text-muted-foreground px-2 py-1.5 [&_[cmdk-group-heading]]:eyebrow [&_[cmdk-group-heading]]:pb-2 [&_[cmdk-group-heading]]:pt-1 [&_[cmdk-group-heading]]:text-[10px]"
             >
               <CommandPrimitive.Item
                 onSelect={() => runCommand(() => router.push("/tasks"))}
-                className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-foreground hover:bg-accent hover:text-accent-foreground data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground"
+                className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-foreground hover:bg-accent hover:text-accent-foreground data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground data-[selected=true]:shadow-[inset_2px_0_0_var(--color-signal-500)]"
               >
-                <Terminal className="h-4 w-4 text-emerald-400" />
+                <Terminal className="h-4 w-4 text-signal-400" />
                 <span>All Tasks</span>
               </CommandPrimitive.Item>
               <CommandPrimitive.Item
                 onSelect={() => runCommand(() => router.push("/reviews"))}
-                className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-foreground hover:bg-accent hover:text-accent-foreground data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground"
+                className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-foreground hover:bg-accent hover:text-accent-foreground data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground data-[selected=true]:shadow-[inset_2px_0_0_var(--color-signal-500)]"
               >
-                <GitPullRequest className="h-4 w-4 text-purple-400" />
+                <GitPullRequest className="h-4 w-4 text-stone-300" />
                 <span>Pull Request Reviews</span>
               </CommandPrimitive.Item>
               <CommandPrimitive.Item
                 onSelect={() => runCommand(() => router.push("/analytics"))}
-                className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-foreground hover:bg-accent hover:text-accent-foreground data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground"
+                className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-foreground hover:bg-accent hover:text-accent-foreground data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground data-[selected=true]:shadow-[inset_2px_0_0_var(--color-signal-500)]"
               >
-                <BarChart3 className="h-4 w-4 text-sky-400" />
+                <BarChart3 className="h-4 w-4 text-stone-300" />
                 <span>Quality & Turnaround Analytics</span>
               </CommandPrimitive.Item>
               <CommandPrimitive.Item
                 onSelect={() => runCommand(() => router.push("/repositories"))}
-                className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-foreground hover:bg-accent hover:text-accent-foreground data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground"
+                className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-foreground hover:bg-accent hover:text-accent-foreground data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground data-[selected=true]:shadow-[inset_2px_0_0_var(--color-signal-500)]"
               >
-                <FolderGit2 className="h-4 w-4 text-blue-400" />
+                <FolderGit2 className="h-4 w-4 text-stone-300" />
                 <span>Connected Repositories</span>
               </CommandPrimitive.Item>
               <CommandPrimitive.Item
                 onSelect={() => runCommand(() => router.push("/settings"))}
-                className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-foreground hover:bg-accent hover:text-accent-foreground data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground"
+                className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-foreground hover:bg-accent hover:text-accent-foreground data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground data-[selected=true]:shadow-[inset_2px_0_0_var(--color-signal-500)]"
               >
-                <Settings className="h-4 w-4 text-zinc-400" />
+                <Settings className="h-4 w-4 text-stone-400" />
                 <span>Workspace Settings</span>
               </CommandPrimitive.Item>
             </CommandPrimitive.Group>
@@ -138,7 +138,7 @@ export function CommandDialog({ open, onOpenChange }: CommandDialogProps) {
             {/* Actions Group */}
             <CommandPrimitive.Group
               heading="Actions"
-              className="text-muted-foreground px-2 py-1.5 font-semibold text-[11px] mt-2 border-t border-border pt-2"
+              className="text-muted-foreground px-2 py-1.5 [&_[cmdk-group-heading]]:eyebrow [&_[cmdk-group-heading]]:pb-2 [&_[cmdk-group-heading]]:pt-1 [&_[cmdk-group-heading]]:text-[10px] mt-2 border-t border-border pt-2"
             >
               <CommandPrimitive.Item
                 onSelect={() =>
@@ -146,9 +146,9 @@ export function CommandDialog({ open, onOpenChange }: CommandDialogProps) {
                     router.push("/tasks");
                   })
                 }
-                className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-foreground hover:bg-accent hover:text-accent-foreground data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground"
+                className="flex cursor-pointer items-center gap-2 rounded-md px-2 py-1.5 text-sm text-foreground hover:bg-accent hover:text-accent-foreground data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground data-[selected=true]:shadow-[inset_2px_0_0_var(--color-signal-500)]"
               >
-                <PlusCircle className="h-4 w-4 text-emerald-400" />
+                <PlusCircle className="h-4 w-4 text-signal-400" />
                 <span>Create New Task</span>
               </CommandPrimitive.Item>
             </CommandPrimitive.Group>
@@ -157,7 +157,7 @@ export function CommandDialog({ open, onOpenChange }: CommandDialogProps) {
             {recentTasks.length > 0 && (
               <CommandPrimitive.Group
                 heading="Recent Tasks"
-                className="text-muted-foreground px-2 py-1.5 font-semibold text-[11px] mt-2 border-t border-border pt-2"
+                className="text-muted-foreground px-2 py-1.5 [&_[cmdk-group-heading]]:eyebrow [&_[cmdk-group-heading]]:pb-2 [&_[cmdk-group-heading]]:pt-1 [&_[cmdk-group-heading]]:text-[10px] mt-2 border-t border-border pt-2"
               >
                 {recentTasks.map((task) => (
                   <CommandPrimitive.Item
@@ -165,10 +165,10 @@ export function CommandDialog({ open, onOpenChange }: CommandDialogProps) {
                     onSelect={() =>
                       runCommand(() => router.push(`/tasks/${task.id}`))
                     }
-                    className="flex cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-sm text-foreground hover:bg-accent hover:text-accent-foreground data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground"
+                    className="flex cursor-pointer items-center justify-between rounded-md px-2 py-1.5 text-sm text-foreground hover:bg-accent hover:text-accent-foreground data-[selected=true]:bg-accent data-[selected=true]:text-accent-foreground data-[selected=true]:shadow-[inset_2px_0_0_var(--color-signal-500)]"
                   >
                     <div className="flex items-center gap-2 truncate">
-                      <FileCode2 className="h-4 w-4 text-zinc-400 shrink-0" />
+                      <FileCode2 className="h-4 w-4 text-stone-400 shrink-0" />
                       <span className="truncate">{task.title}</span>
                     </div>
                     <span className="text-[11px] text-muted-foreground shrink-0 font-mono">

@@ -1,8 +1,8 @@
 "use client";
 
 import * as React from "react";
+import { EmptyState } from "@/components/brand/empty-state";
 import {
-  GitPullRequest,
   Check,
   X,
   RefreshCw,
@@ -341,12 +341,12 @@ export function ReviewsView({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="flex flex-col justify-between gap-5 border-b border-dashed border-[oklch(95%_0.01_80/0.14)] pb-7 sm:flex-row sm:items-end">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-foreground">
+          <h1 className="font-display text-[2.4rem] text-bone lg:text-[3.1rem]">
             Pull Request Reviews
           </h1>
-          <p className="text-sm text-muted-foreground mt-0.5">
+          <p className="mt-3 max-w-2xl text-[15px] leading-relaxed text-muted-foreground">
             Inspect automated code reviews and accept or dismiss findings to
             teach repository review preferences.
           </p>
@@ -426,17 +426,18 @@ export function ReviewsView({
 
       {!isLoadingList && !listError && reviews.length === 0 && (
         <Card>
-          <CardContent className="py-12 text-center space-y-2">
-            <GitPullRequest className="h-8 w-8 text-muted-foreground mx-auto" />
-            <p className="text-sm font-medium text-foreground">
-              No pull request reviews yet
-            </p>
-            <p className="text-xs text-muted-foreground max-w-md mx-auto">
-              Open a pull request on a connected repository or comment{" "}
-              <code className="font-mono">@agentsonair review</code> to start a
-              full context review.
-            </p>
-          </CardContent>
+          <EmptyState
+            title="No pull request reviews yet"
+            description={
+              <>
+                Open a pull request on a connected repository or comment{" "}
+                <code className="font-mono text-signal-300">
+                  @agentsonair review
+                </code>{" "}
+                to start a full context review.
+              </>
+            }
+          />
         </Card>
       )}
 
@@ -454,7 +455,7 @@ export function ReviewsView({
                   className={cn(
                     "w-full text-left rounded-xl border p-3.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     selected
-                      ? "border-emerald-500/50 bg-accent/70"
+                      ? "border-signal-500/50 bg-accent/70"
                       : "border-border bg-card hover:bg-accent/40"
                   )}
                 >
@@ -630,7 +631,7 @@ export function ReviewsView({
                             </p>
 
                             {finding.suggested_patch && (
-                              <pre className="rounded-md border border-border bg-zinc-950 p-2.5 text-[11px] font-mono text-emerald-300 overflow-x-auto">
+                              <pre className="rounded-md border border-border bg-stone-950 p-2.5 text-[11px] font-mono text-signal-300 overflow-x-auto">
                                 {finding.suggested_patch}
                               </pre>
                             )}
@@ -705,7 +706,7 @@ export function ReviewsView({
                                     onChange={(e) =>
                                       setRememberPreference(e.target.checked)
                                     }
-                                    className="h-4 w-4 rounded border-border accent-emerald-500"
+                                    className="h-4 w-4 rounded border-border accent-signal-500"
                                   />
                                   <span>
                                     Remember team preference across future

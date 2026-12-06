@@ -3,7 +3,7 @@
 import * as React from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ChevronRight, Search } from "lucide-react";
+import { Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { type BreadcrumbItem, useBreadcrumbs } from "./breadcrumb-context";
 
@@ -55,18 +55,20 @@ export function Header({ onOpenCommand, isStreamActive = false }: HeaderProps) {
       : routeBreadcrumbs;
 
   return (
-    <header className="sticky top-0 z-20 flex h-14 w-full items-center justify-between border-b border-border bg-card/60 backdrop-blur px-6">
+    <header className="sticky top-0 z-20 flex h-14 w-full items-center justify-between gap-3 border-b border-border bg-background/80 px-4 sm:px-6 backdrop-blur-md supports-[backdrop-filter]:bg-background/65">
       {/* Breadcrumb path */}
       <nav
         aria-label="Breadcrumb"
-        className="flex items-center gap-1.5 text-xs text-muted-foreground font-medium"
+        className="eyebrow flex items-center gap-1.5 text-[10.5px] text-muted-foreground"
       >
-        <Link href="/tasks" className="hover:text-foreground transition-colors">
+        <Link href="/tasks" className="transition-colors hover:text-foreground">
           Console
         </Link>
         {activeBreadcrumbs.map((crumb, idx) => (
           <React.Fragment key={crumb.label + idx}>
-            <ChevronRight className="h-3.5 w-3.5 text-muted-foreground/60 shrink-0" />
+            <span aria-hidden="true" className="text-muted-foreground/40">
+              /
+            </span>
             {crumb.href ? (
               <Link
                 href={crumb.href}
@@ -75,7 +77,7 @@ export function Header({ onOpenCommand, isStreamActive = false }: HeaderProps) {
                 {crumb.label}
               </Link>
             ) : (
-              <span className="text-foreground font-semibold max-w-[240px] truncate">
+              <span className="max-w-[240px] truncate text-foreground">
                 {crumb.label}
               </span>
             )}
@@ -90,29 +92,29 @@ export function Header({ onOpenCommand, isStreamActive = false }: HeaderProps) {
           variant="outline"
           size="sm"
           onClick={onOpenCommand}
-          className="h-8 gap-2 px-3 text-xs text-muted-foreground hover:text-foreground border-border bg-muted/30"
+          className="h-8 gap-2 px-3 text-xs font-normal text-muted-foreground hover:text-foreground sm:w-56 sm:justify-start"
         >
           <Search className="h-3.5 w-3.5" />
           <span className="hidden sm:inline">Search...</span>
-          <kbd className="pointer-events-none hidden sm:inline-flex h-4 select-none items-center gap-0.5 rounded border border-border bg-muted px-1.5 font-mono text-[10px] font-medium text-muted-foreground">
+          <kbd className="pointer-events-none ml-auto hidden h-5 select-none items-center gap-0.5 rounded border border-border bg-background px-1.5 font-mono text-[10px] font-medium text-muted-foreground sm:inline-flex">
             <span className="text-xs">⌘</span>K
           </kbd>
         </Button>
 
         {/* Live SSE status indicator */}
-        <div className="flex items-center gap-1.5 rounded-full border border-border bg-zinc-900/40 px-2.5 py-1 text-[11px] font-mono text-muted-foreground">
+        <div className="eyebrow hidden h-8 items-center gap-2 rounded-md border border-border bg-card/60 px-2.5 text-[10px] text-muted-foreground sm:flex">
           {isStreamActive ? (
             <>
               <span className="relative flex h-2 w-2">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-75"></span>
-                <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-400"></span>
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-signal-400 opacity-75"></span>
+                <span className="relative inline-flex rounded-full h-2 w-2 bg-signal-400"></span>
               </span>
-              <span className="text-emerald-400">Live SSE</span>
+              <span className="text-signal-400">Live SSE</span>
             </>
           ) : (
             <>
-              <span className="h-2 w-2 rounded-full bg-emerald-400"></span>
-              <span className="text-zinc-400">FastAPI Online</span>
+              <span className="h-2 w-2 rounded-full bg-signal-400"></span>
+              <span className="text-stone-400">FastAPI Online</span>
             </>
           )}
         </div>

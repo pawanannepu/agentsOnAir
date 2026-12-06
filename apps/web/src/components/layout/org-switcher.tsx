@@ -180,7 +180,7 @@ export function OrganizationSwitcher({
         }
         title={activeOrg ? activeOrg.name : "Local Workspace"}
         className={cn(
-          "flex items-center rounded-lg border border-border bg-zinc-900/60 text-xs text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+          "flex items-center rounded-lg border border-border bg-stone-900/60 text-xs text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
           isCollapsed
             ? "h-9 w-9 justify-center mx-auto"
             : "w-full justify-between px-2.5 py-2 gap-2"
@@ -188,7 +188,7 @@ export function OrganizationSwitcher({
       >
         <span className="flex items-center gap-2 min-w-0">
           <Building2
-            className="h-3.5 w-3.5 text-emerald-400 shrink-0"
+            className="h-3.5 w-3.5 text-signal-400 shrink-0"
             aria-hidden="true"
           />
           {!isCollapsed && (
@@ -250,7 +250,7 @@ export function OrganizationSwitcher({
                       <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
                     ) : isSelected ? (
                       <Check
-                        className="h-3.5 w-3.5 text-emerald-400 shrink-0"
+                        className="h-3.5 w-3.5 text-signal-400 shrink-0"
                         aria-hidden="true"
                       />
                     ) : null}
@@ -267,7 +267,7 @@ export function OrganizationSwitcher({
               setMenuOpen(false);
               setCreateOpen(true);
             }}
-            className="w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium text-emerald-400 hover:bg-accent/60 transition-colors"
+            className="w-full flex items-center gap-2 rounded-md px-2 py-1.5 text-xs font-medium text-signal-400 hover:bg-accent/60 transition-colors"
           >
             <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>Create organization</span>

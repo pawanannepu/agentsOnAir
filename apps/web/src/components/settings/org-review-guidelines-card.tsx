@@ -208,7 +208,7 @@ export function OrgReviewGuidelinesCard({
     <Card>
       <CardHeader>
         <CardTitle className="text-base flex items-center gap-2">
-          <BookOpenCheck className="h-4 w-4 text-emerald-400" />
+          <BookOpenCheck className="h-4 w-4 text-signal-400" />
           Organization Review Guidelines
         </CardTitle>
         <CardDescription className="text-xs">
@@ -277,7 +277,7 @@ export function OrgReviewGuidelinesCard({
                     {rule.path_globs.map((g) => (
                       <code
                         key={g}
-                        className="rounded bg-zinc-900 px-1.5 py-0.5 font-mono text-[10px] text-zinc-300"
+                        className="rounded bg-stone-900 px-1.5 py-0.5 font-mono text-[10px] text-stone-300"
                       >
                         {g}
                       </code>

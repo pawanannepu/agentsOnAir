@@ -638,7 +638,7 @@ export function ModelProvidersCard({
     <Card>
       <CardHeader>
         <CardTitle className="text-base flex items-center gap-2">
-          <KeyRound className="h-4 w-4 text-emerald-400" />
+          <KeyRound className="h-4 w-4 text-signal-400" />
           AI Model Providers
         </CardTitle>
         <CardDescription className="text-xs">
@@ -940,7 +940,7 @@ export function ModelProvidersCard({
                           }}
                           className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 ${
                             selected
-                              ? "border-emerald-500/60 bg-emerald-500/10 text-emerald-300"
+                              ? "border-signal-500/60 bg-signal-500/10 text-signal-300"
                               : "border-border bg-muted/20 text-muted-foreground hover:text-foreground hover:bg-accent"
                           }`}
                         >
@@ -1150,7 +1150,7 @@ export function ModelProvidersCard({
                         name="llm_model"
                         value={activeModel}
                         onChange={(e) => setActiveModel(e.target.value)}
-                        className="flex h-9 w-full cursor-pointer rounded-md border border-input bg-background px-3 py-1.5 font-mono text-xs text-foreground shadow-sm transition-colors hover:border-zinc-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
+                        className="flex h-9 w-full cursor-pointer rounded-md border border-input bg-background px-3 py-1.5 font-mono text-xs text-foreground shadow-sm transition-colors hover:border-stone-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
                       >
                         <option value="">
                           {filteredModels.length > 0

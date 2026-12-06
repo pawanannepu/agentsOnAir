@@ -188,10 +188,10 @@ export function OrgRecoveryDialog({
                     type="button"
                     disabled={switchingId === org.id}
                     onClick={() => void handleSelectOrg(org.id)}
-                    className="w-full flex items-center justify-between gap-3 rounded-lg border border-border bg-zinc-900/60 px-3 py-2 text-left text-xs hover:bg-accent/60 transition-colors"
+                    className="w-full flex items-center justify-between gap-3 rounded-lg border border-border bg-stone-900/60 px-3 py-2 text-left text-xs hover:bg-accent/60 transition-colors"
                   >
                     <span className="flex items-center gap-2 min-w-0">
-                      <Building2 className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                      <Building2 className="h-3.5 w-3.5 text-signal-400 shrink-0" />
                       <span className="truncate font-medium text-foreground">
                         {org.name}
                       </span>

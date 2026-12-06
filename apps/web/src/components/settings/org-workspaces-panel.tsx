@@ -148,10 +148,7 @@ export function AddOrganizationDialog({
       <DialogContent className="sm:max-w-md">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <Building2
-              className="h-4 w-4 text-emerald-400"
-              aria-hidden="true"
-            />
+            <Building2 className="h-4 w-4 text-signal-400" aria-hidden="true" />
             <span>Add Organization</span>
           </DialogTitle>
           <DialogDescription>
@@ -533,10 +530,7 @@ export function OrgWorkspacesPanel({
       <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
           <CardTitle className="text-base flex items-center gap-2">
-            <Building2
-              className="h-4 w-4 text-emerald-400"
-              aria-hidden="true"
-            />
+            <Building2 className="h-4 w-4 text-signal-400" aria-hidden="true" />
             <span>Organizations</span>
           </CardTitle>
           <CardDescription className="text-xs">
@@ -590,7 +584,7 @@ export function OrgWorkspacesPanel({
             return (
               <div
                 key={org.id}
-                className="rounded-lg border border-border bg-zinc-900/50 p-3.5 space-y-3"
+                className="rounded-lg border border-border bg-stone-900/50 p-3.5 space-y-3"
               >
                 {isEditing ? (
                   <form

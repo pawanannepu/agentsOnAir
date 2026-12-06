@@ -110,7 +110,7 @@ function SignUpForm() {
 
   if (!providersLoading && !providers.allow_signup && !inviteToken) {
     return (
-      <Card className="w-full border-border bg-card shadow-xl">
+      <Card className="w-full border-border bg-card/85 shadow-[0_30px_70px_-30px_oklch(0%_0_0/0.9),inset_0_1px_0_oklch(100%_0_0/0.04)]">
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base text-amber-300">
             <ShieldAlert className="h-4 w-4" aria-hidden="true" />
@@ -135,22 +135,22 @@ function SignUpForm() {
 
   return (
     <div className="w-full space-y-6">
-      <div className="text-center space-y-1.5">
-        <div className="inline-flex items-center gap-1.5 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-[11px] font-mono text-emerald-400 mb-1">
+      <div className="space-y-3">
+        <div className="eyebrow inline-flex items-center gap-2 text-signal-400">
           <UserPlus className="h-3 w-3" aria-hidden="true" />
           <span>{inviteToken ? "Invitation Signup" : "Create Account"}</span>
         </div>
-        <h1 className="text-xl font-bold tracking-tight text-foreground">
+        <h1 className="font-display text-[2.3rem] text-foreground sm:text-[2.6rem]">
           Create your agentsOnAir account
         </h1>
-        <p className="text-xs text-muted-foreground">
+        <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">
           {inviteToken
             ? "Complete registration to accept your organization invitation."
             : "Set up your local engineering workspace in under a minute."}
         </p>
       </div>
 
-      <Card className="w-full border-border bg-card shadow-xl">
+      <Card className="w-full border-border bg-card/85 shadow-[0_30px_70px_-30px_oklch(0%_0_0/0.9),inset_0_1px_0_oklch(100%_0_0/0.04)]">
         <CardHeader className="pb-4">
           <CardTitle className="text-base">Account Details</CardTitle>
           <CardDescription>
@@ -290,7 +290,7 @@ function SignUpForm() {
           <span>Already have an account?</span>
           <Link
             href="/sign-in"
-            className="ml-1.5 font-medium text-emerald-400 hover:underline"
+            className="ml-1.5 font-medium text-signal-400 hover:underline"
           >
             Sign in
           </Link>

@@ -368,12 +368,12 @@ export function SettingsView({
   if (!isAdmin) {
     return (
       <div className="space-y-6 max-w-4xl">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex flex-col justify-between gap-5 border-b border-dashed border-[oklch(95%_0.01_80/0.14)] pb-7 sm:flex-row sm:items-end">
           <div>
-            <h1 className="text-2xl font-bold tracking-tight text-foreground">
+            <h1 className="font-display text-[2.4rem] text-bone lg:text-[3.1rem]">
               Workspace Settings
             </h1>
-            <p className="text-sm text-muted-foreground mt-0.5">
+            <p className="mt-3 max-w-2xl text-[15px] leading-relaxed text-muted-foreground">
               Read only organization summary and membership controls. Admin
               settings require <code className="font-mono">org:admin</code>.
             </p>
@@ -421,12 +421,12 @@ export function SettingsView({
 
   return (
     <div className="space-y-6 max-w-4xl">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="flex flex-col justify-between gap-5 border-b border-dashed border-[oklch(95%_0.01_80/0.14)] pb-7 sm:flex-row sm:items-end">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-foreground">
+          <h1 className="font-display text-[2.4rem] text-bone lg:text-[3.1rem]">
             Workspace Settings
           </h1>
-          <p className="text-sm text-muted-foreground mt-0.5">
+          <p className="mt-3 max-w-2xl text-[15px] leading-relaxed text-muted-foreground">
             Configure organization identity, AI model provider keys, members,
             invitations, execution sandboxes, branch protection, and spending
             caps.
@@ -463,19 +463,19 @@ export function SettingsView({
             <CardHeader className="pb-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <CardTitle className="text-base flex items-center gap-2">
-                  <DollarSign className="h-4 w-4 text-emerald-400" />
+                  <DollarSign className="h-4 w-4 text-signal-400" />
                   Monthly Organization Spend (
                   {usage?.billing_month ?? "Current UTC"})
                 </CardTitle>
                 {usage?.budget_source === "provider_key" && (
-                  <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 font-mono text-[11px] text-emerald-300">
+                  <span className="rounded-full border border-signal-500/40 bg-signal-500/10 px-2 py-0.5 font-mono text-[11px] text-signal-300">
                     {monthlyCap === 0
                       ? "Free Tier ($0.00 Key Limit)"
                       : `Synced from ${usage.active_provider ?? "Provider"} Key`}
                   </span>
                 )}
                 {usage?.budget_source === "manual_budget" && (
-                  <span className="rounded-full border border-blue-500/40 bg-blue-500/10 px-2 py-0.5 font-mono text-[11px] text-blue-300">
+                  <span className="rounded-full border border-stone-500/40 bg-stone-500/10 px-2 py-0.5 font-mono text-[11px] text-stone-200">
                     {monthlyCap === 0
                       ? "Free Models Only ($0.00 Budget)"
                       : "Model Budget Filter"}
@@ -548,7 +548,7 @@ export function SettingsView({
                       ? "h-full bg-destructive transition-all"
                       : spendPct >= 70
                         ? "h-full bg-amber-500 transition-all"
-                        : "h-full bg-emerald-500 transition-all"
+                        : "h-full bg-signal-500 transition-all"
                   }
                   style={{ width: `${spendPct}%` }}
                 />
@@ -574,7 +574,7 @@ export function SettingsView({
             <Card>
               <CardHeader>
                 <CardTitle className="text-base flex items-center gap-2">
-                  <Cpu className="h-4 w-4 text-emerald-400" />
+                  <Cpu className="h-4 w-4 text-signal-400" />
                   Sandbox Execution Provider
                 </CardTitle>
                 <CardDescription className="text-xs">
@@ -641,7 +641,7 @@ export function SettingsView({
             <Card>
               <CardHeader>
                 <CardTitle className="text-base flex items-center gap-2">
-                  <Network className="h-4 w-4 text-blue-400" />
+                  <Network className="h-4 w-4 text-stone-300" />
                   Budgets & Network Egress
                 </CardTitle>
                 <CardDescription className="text-xs">
@@ -652,7 +652,7 @@ export function SettingsView({
               <CardContent className="space-y-4">
                 {(usage?.budget_source === "provider_key" ||
                   usage?.budget_source === "manual_budget") && (
-                  <p className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-200">
+                  <p className="rounded-md border border-signal-500/30 bg-signal-500/10 px-3 py-2 text-xs text-signal-200">
                     Effective runtime cap is{" "}
                     <span className="font-mono font-semibold">
                       {formatCents(monthlyCap)}/month
@@ -791,7 +791,7 @@ export function SettingsView({
             <Card>
               <CardHeader>
                 <CardTitle className="text-base flex items-center gap-2">
-                  <Shield className="h-4 w-4 text-purple-400" />
+                  <Shield className="h-4 w-4 text-stone-300" />
                   Guardrails & Tenant Isolation
                 </CardTitle>
                 <CardDescription className="text-xs">
@@ -832,7 +832,7 @@ export function SettingsView({
                             type="checkbox"
                             checked={checked}
                             onChange={() => toggleRiskCategory(item.id)}
-                            className="mt-0.5 h-4 w-4 rounded border-border accent-emerald-500"
+                            className="mt-0.5 h-4 w-4 rounded border-border accent-signal-500"
                           />
                           <div>
                             <div className="font-medium text-foreground">
@@ -858,7 +858,7 @@ export function SettingsView({
                       protected branches.
                     </div>
                   </div>
-                  <span className="text-emerald-400 font-medium font-mono text-[11px]">
+                  <span className="text-signal-400 font-medium font-mono text-[11px]">
                     Enforced
                   </span>
                 </div>
@@ -873,7 +873,7 @@ export function SettingsView({
                       alteration or deletion.
                     </div>
                   </div>
-                  <span className="text-emerald-400 font-medium font-mono text-[11px]">
+                  <span className="text-signal-400 font-medium font-mono text-[11px]">
                     Active
                   </span>
                 </div>
@@ -949,10 +949,10 @@ export function SettingsUnauthorizedView() {
   return (
     <div className="max-w-2xl space-y-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight text-foreground">
+        <h1 className="font-display text-[2.4rem] text-bone lg:text-[3.1rem]">
           Workspace Settings
         </h1>
-        <p className="text-sm text-muted-foreground mt-0.5">
+        <p className="mt-3 max-w-2xl text-[15px] leading-relaxed text-muted-foreground">
           Organization administrator permissions are required for this view.
         </p>
       </div>

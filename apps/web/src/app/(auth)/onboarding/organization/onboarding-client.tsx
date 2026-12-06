@@ -130,10 +130,10 @@ export function OnboardingOrganizationClient({
       )}
 
       {pendingInvites.length > 0 && (
-        <Card className="w-full border-emerald-500/30 bg-card shadow-xl">
+        <Card className="w-full border-signal-500/30 bg-card shadow-xl">
           <CardHeader className="pb-3">
             <CardTitle className="text-base flex items-center gap-2">
-              <Mail className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+              <Mail className="h-4 w-4 text-signal-400" aria-hidden="true" />
               <span>Pending Invitations</span>
             </CardTitle>
             <CardDescription>
@@ -145,7 +145,7 @@ export function OnboardingOrganizationClient({
             {pendingInvites.map((inv) => (
               <div
                 key={inv.id}
-                className="flex items-center justify-between gap-3 rounded-lg border border-border bg-zinc-900/60 p-3"
+                className="flex items-center justify-between gap-3 rounded-lg border border-border bg-stone-900/60 p-3"
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">
@@ -180,13 +180,10 @@ export function OnboardingOrganizationClient({
         </Card>
       )}
 
-      <Card className="w-full border-border bg-card shadow-xl">
+      <Card className="w-full border-border bg-card/85 shadow-[0_30px_70px_-30px_oklch(0%_0_0/0.9),inset_0_1px_0_oklch(100%_0_0/0.04)]">
         <CardHeader>
           <CardTitle className="text-base flex items-center gap-2">
-            <Building2
-              className="h-4 w-4 text-emerald-400"
-              aria-hidden="true"
-            />
+            <Building2 className="h-4 w-4 text-signal-400" aria-hidden="true" />
             <span>Create Organization</span>
           </CardTitle>
           <CardDescription>

@@ -220,7 +220,7 @@ export function CreateTaskDialog({
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <PlusCircle className="h-4 w-4 text-emerald-400" />
+            <PlusCircle className="h-4 w-4 text-signal-400" />
             <span>New Autonomous Task</span>
           </DialogTitle>
           <DialogDescription>
@@ -244,7 +244,7 @@ export function CreateTaskDialog({
           </div>
         ) : !hasRepos ? (
           <div className="rounded-lg border border-border bg-muted/30 p-5 text-center space-y-3">
-            <FolderGit2 className="h-7 w-7 text-blue-400 mx-auto" />
+            <FolderGit2 className="h-7 w-7 text-stone-300 mx-auto" />
             <div className="space-y-1">
               <p className="text-sm font-medium text-foreground">
                 No repositories connected yet
@@ -293,7 +293,7 @@ export function CreateTaskDialog({
                 aria-describedby={
                   errors.repoId ? "new-task-repo-error" : undefined
                 }
-                className="flex h-9 w-full cursor-pointer rounded-md border border-input bg-background px-3 py-1 text-sm text-foreground shadow-sm transition-colors duration-150 hover:border-zinc-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                className="flex h-9 w-full cursor-pointer rounded-md border border-input bg-background px-3 py-1 text-sm text-foreground shadow-sm transition-colors duration-150 hover:border-stone-600 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
               >
                 {repositories.map((repo) => (
                   <option key={repo.id} value={repo.id}>

@@ -177,7 +177,7 @@ export function ConnectRepositoryDialog({
       <DialogContent className="sm:max-w-lg">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <FolderGit2 className="h-4 w-4 text-blue-400" />
+            <FolderGit2 className="h-4 w-4 text-stone-300" />
             <span>Connect Repository</span>
           </DialogTitle>
           <DialogDescription>
@@ -315,7 +315,7 @@ export function ConnectRepositoryDialog({
                       value="private"
                       checked={isPrivate}
                       onChange={() => setIsPrivate(true)}
-                      className="accent-emerald-400 cursor-pointer"
+                      className="accent-signal-400 cursor-pointer"
                     />
                     <span>Private</span>
                   </label>
@@ -330,7 +330,7 @@ export function ConnectRepositoryDialog({
                       value="public"
                       checked={!isPrivate}
                       onChange={() => setIsPrivate(false)}
-                      className="accent-emerald-400 cursor-pointer"
+                      className="accent-signal-400 cursor-pointer"
                     />
                     <span>Public</span>
                   </label>

@@ -140,7 +140,7 @@ export function OAuthButtons({
           <Button
             asChild
             variant="outline"
-            className="w-full h-11 justify-center gap-2.5 bg-zinc-900/70 border-border hover:bg-accent/70"
+            className="w-full h-11 justify-center gap-2.5 bg-stone-900/70 border-border hover:bg-accent/70"
           >
             <a href={buildStartHref("github")}>
               <GitHubMark className="h-4 w-4" />
@@ -152,7 +152,7 @@ export function OAuthButtons({
           <Button
             asChild
             variant="outline"
-            className="w-full h-11 justify-center gap-2.5 bg-zinc-900/70 border-border hover:bg-accent/70"
+            className="w-full h-11 justify-center gap-2.5 bg-stone-900/70 border-border hover:bg-accent/70"
           >
             <a href={buildStartHref("google")}>
               <svg

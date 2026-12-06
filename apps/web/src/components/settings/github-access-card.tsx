@@ -160,7 +160,7 @@ export function GitHubAccessCard({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
           <div className="space-y-1">
             <CardTitle className="text-base flex items-center gap-2">
-              <FolderGit2 className="h-4 w-4 text-blue-400" />
+              <FolderGit2 className="h-4 w-4 text-stone-300" />
               GitHub Repository Access (Optional PAT)
             </CardTitle>
             <CardDescription className="text-xs">

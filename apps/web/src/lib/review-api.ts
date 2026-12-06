@@ -285,6 +285,6 @@ export function severityToneClass(severity: string): string {
     case "minor":
       return "border-sky-500/40 bg-sky-500/15 text-sky-300";
     default:
-      return "border-zinc-700 bg-zinc-800/80 text-zinc-300";
+      return "border-stone-700 bg-stone-800/80 text-stone-300";
   }
 }

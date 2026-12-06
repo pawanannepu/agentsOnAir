@@ -73,19 +73,19 @@ function ResetPasswordForm() {
 
   return (
     <div className="w-full space-y-6">
-      <div className="text-center space-y-1.5">
-        <h1 className="text-xl font-bold tracking-tight text-foreground">
+      <div className="space-y-3">
+        <h1 className="font-display text-[2.3rem] text-foreground sm:text-[2.6rem]">
           Choose a new password
         </h1>
-        <p className="text-xs text-muted-foreground">
+        <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">
           Resetting your password immediately revokes all active sessions.
         </p>
       </div>
 
-      <Card className="w-full border-border bg-card shadow-xl">
+      <Card className="w-full border-border bg-card/85 shadow-[0_30px_70px_-30px_oklch(0%_0_0/0.9),inset_0_1px_0_oklch(100%_0_0/0.04)]">
         <CardHeader>
           <CardTitle className="text-base flex items-center gap-2">
-            <KeyRound className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+            <KeyRound className="h-4 w-4 text-signal-400" aria-hidden="true" />
             <span>Set New Password</span>
           </CardTitle>
           <CardDescription>
@@ -111,7 +111,7 @@ function ResetPasswordForm() {
             <div className="space-y-4">
               <div
                 role="status"
-                className="flex items-start gap-2.5 rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-4 text-xs text-emerald-300"
+                className="flex items-start gap-2.5 rounded-lg border border-signal-500/40 bg-signal-500/10 p-4 text-xs text-signal-300"
               >
                 <CheckCircle2
                   className="h-4 w-4 shrink-0 mt-0.5"
@@ -186,7 +186,7 @@ function ResetPasswordForm() {
         </CardContent>
 
         <CardFooter className="border-t border-border/60 pt-4 justify-center text-xs text-muted-foreground">
-          <Link href="/sign-in" className="text-emerald-400 hover:underline">
+          <Link href="/sign-in" className="text-signal-400 hover:underline">
             Back to sign in
           </Link>
         </CardFooter>

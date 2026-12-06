@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { EmptyState } from "@/components/brand/empty-state";
 import {
   FolderGit2,
   PlusCircle,
@@ -328,12 +329,12 @@ export function RepositoriesView({
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="flex flex-col justify-between gap-5 border-b border-dashed border-[oklch(95%_0.01_80/0.14)] pb-7 sm:flex-row sm:items-end">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-foreground">
+          <h1 className="font-display text-[2.4rem] text-bone lg:text-[3.1rem]">
             Connected Repositories
           </h1>
-          <p className="text-sm text-muted-foreground mt-0.5">
+          <p className="mt-3 max-w-2xl text-[15px] leading-relaxed text-muted-foreground">
             Repositories authorized via the agentsOnAir GitHub App for automated
             task runs, guardrail overrides, and code reviews.
           </p>
@@ -370,10 +371,10 @@ export function RepositoriesView({
 
       {!isLoading && !loadError && repositories.length === 0 && (
         <Card>
-          <CardContent className="py-10 text-center text-sm text-muted-foreground">
-            No repositories connected yet. Install the agentsOnAir GitHub App on
-            your organization to synchronize repositories.
-          </CardContent>
+          <EmptyState
+            title="No repositories connected yet."
+            description="Install the agentsOnAir GitHub App on your organization to synchronize repositories."
+          />
         </Card>
       )}
 
@@ -385,19 +386,19 @@ export function RepositoriesView({
               <CardHeader className="pb-3">
                 <div className="flex items-center justify-between">
                   <div className="flex items-center gap-2">
-                    <FolderGit2 className="h-4 w-4 text-blue-400 shrink-0" />
+                    <FolderGit2 className="h-4 w-4 text-stone-300 shrink-0" />
                     <CardTitle className="text-base truncate">
                       {repo.name}
                     </CardTitle>
                   </div>
                   <div className="flex items-center gap-1.5">
                     {repo.isPrivate ? (
-                      <span className="flex items-center gap-1 text-[11px] text-zinc-400 font-mono px-2 py-0.5 rounded bg-zinc-800">
+                      <span className="flex items-center gap-1 text-[11px] text-stone-400 font-mono px-2 py-0.5 rounded bg-stone-800">
                         <Lock className="h-3 w-3" />
                         Private
                       </span>
                     ) : (
-                      <span className="flex items-center gap-1 text-[11px] text-zinc-400 font-mono px-2 py-0.5 rounded bg-zinc-800">
+                      <span className="flex items-center gap-1 text-[11px] text-stone-400 font-mono px-2 py-0.5 rounded bg-stone-800">
                         <Globe className="h-3 w-3" />
                         Public
                       </span>
@@ -427,7 +428,7 @@ export function RepositoriesView({
                         {repo.activeTasks} active
                       </Badge>
                     ) : (
-                      <span className="text-zinc-500">Idle</span>
+                      <span className="text-stone-500">Idle</span>
                     )}
                   </span>
                 </div>

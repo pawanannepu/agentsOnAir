@@ -23,6 +23,8 @@ Web console user interface for agentsOnAir built with Next.js App Router and Tai
 | `src/app/globals.css` | Tailwind CSS configuration and global styling tokens |
 | `src/components/layout/` | Console application shell with collapsible sidebar, dynamic breadcrumbs, and layout persistence |
 | `src/components/ui/` | Accessible UI component library based on Radix UI, CVA, and virtualized TerminalViewer |
+| `src/components/brand/` | Brand system: logo mark, mascot (moods: live, lost, resting, alarmed), on-air lamp, empty states, 404 and error screens |
+| `src/app/not-found.tsx`, `src/app/error.tsx` | Branded 404 and error boundaries; favicon set is `favicon.ico`, `icon.svg`, `apple-icon.png` in `src/app/` |
 | `src/app/tasks/` | Task monitoring views with status filtering and split pane execution inspector |
 | `src/app/(console)/reviews/` | Organization pull request reviews list, findings inspector, and feedback controls |
 | `src/app/(console)/analytics/` | Quality, turnaround, rule trigger, and AI cost analytics dashboard |

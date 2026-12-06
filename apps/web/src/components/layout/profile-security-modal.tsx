@@ -264,7 +264,7 @@ export function ProfileSecurityModal({
       <DialogContent className="sm:max-w-xl">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2">
-            <User className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+            <User className="h-4 w-4 text-signal-400" aria-hidden="true" />
             <span>Profile & Security</span>
           </DialogTitle>
           <DialogDescription>
@@ -295,14 +295,14 @@ export function ProfileSecurityModal({
           </TabsList>
 
           <TabsContent value="general" className="space-y-4 pt-3">
-            <div className="flex items-center justify-between rounded-lg border border-border bg-zinc-900/50 p-3 text-xs">
+            <div className="flex items-center justify-between rounded-lg border border-border bg-stone-900/50 p-3 text-xs">
               <div>
                 <div className="font-medium text-foreground">
                   {me?.user.email || initialUser?.email}
                 </div>
                 <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
                   {me?.user.email_verified_at ? (
-                    <span className="inline-flex items-center gap-1 text-emerald-400">
+                    <span className="inline-flex items-center gap-1 text-signal-400">
                       <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
                       Email verified
                     </span>
@@ -395,7 +395,7 @@ export function ProfileSecurityModal({
                   />
                 </div>
               ) : (
-                <p className="text-xs text-muted-foreground rounded-lg border border-border bg-zinc-900/50 p-3">
+                <p className="text-xs text-muted-foreground rounded-lg border border-border bg-stone-900/50 p-3">
                   Your account uses OAuth sign in. Set an initial password below
                   to also sign in with your username or email.
                 </p>
@@ -439,7 +439,7 @@ export function ProfileSecurityModal({
                 {(me?.sessions ?? []).map((sess) => (
                   <div
                     key={sess.id}
-                    className="flex items-center justify-between gap-3 rounded-lg border border-border bg-zinc-900/50 p-3 text-xs"
+                    className="flex items-center justify-between gap-3 rounded-lg border border-border bg-stone-900/50 p-3 text-xs"
                   >
                     <div className="min-w-0 space-y-0.5">
                       <div className="flex items-center gap-2">
@@ -453,7 +453,7 @@ export function ProfileSecurityModal({
                         {sess.is_current && (
                           <Badge
                             variant="outline"
-                            className="text-[10px] border-emerald-500/40 text-emerald-400"
+                            className="text-[10px] border-signal-500/40 text-signal-400"
                           >
                             Current
                           </Badge>
@@ -501,7 +501,7 @@ export function ProfileSecurityModal({
               return (
                 <div
                   key={provider}
-                  className="flex items-center justify-between gap-3 rounded-lg border border-border bg-zinc-900/50 p-3 text-xs"
+                  className="flex items-center justify-between gap-3 rounded-lg border border-border bg-stone-900/50 p-3 text-xs"
                 >
                   <div className="flex items-center gap-2.5 min-w-0">
                     {provider === "github" ? (

@@ -186,10 +186,7 @@ export function OrgIdentityAndDangerPanel({
       <Card>
         <CardHeader>
           <CardTitle className="text-base flex items-center gap-2">
-            <Building2
-              className="h-4 w-4 text-emerald-400"
-              aria-hidden="true"
-            />
+            <Building2 className="h-4 w-4 text-signal-400" aria-hidden="true" />
             <span>Organization Profile</span>
           </CardTitle>
           <CardDescription className="text-xs">
@@ -264,7 +261,7 @@ export function OrgIdentityAndDangerPanel({
           </CardDescription>
         </CardHeader>
         <CardContent className="space-y-4 text-xs">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-zinc-900/50 p-3">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-stone-900/50 p-3">
             <div>
               <div className="font-medium text-foreground">
                 Leave organization
@@ -438,7 +435,7 @@ export function OrgMembersPanel({
     <Card>
       <CardHeader>
         <CardTitle className="text-base flex items-center gap-2">
-          <Users className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+          <Users className="h-4 w-4 text-signal-400" aria-hidden="true" />
           <span>Organization Members</span>
         </CardTitle>
         <CardDescription className="text-xs">
@@ -459,7 +456,7 @@ export function OrgMembersPanel({
           members.map((member) => (
             <div
               key={member.user_id}
-              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-zinc-900/50 p-3"
+              className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border bg-stone-900/50 p-3"
             >
               <div className="min-w-0">
                 <div className="font-medium text-foreground truncate">
@@ -635,7 +632,7 @@ export function OrgInvitationsPanel({
       <Card>
         <CardHeader>
           <CardTitle className="text-base flex items-center gap-2">
-            <MailPlus className="h-4 w-4 text-emerald-400" aria-hidden="true" />
+            <MailPlus className="h-4 w-4 text-signal-400" aria-hidden="true" />
             <span>Invite Teammate</span>
           </CardTitle>
           <CardDescription className="text-xs">
@@ -691,14 +688,14 @@ export function OrgInvitationsPanel({
                 type="checkbox"
                 checked={sendEmail}
                 onChange={(e) => setSendEmail(e.target.checked)}
-                className="h-4 w-4 rounded border-border accent-emerald-500"
+                className="h-4 w-4 rounded border-border accent-signal-500"
               />
               <span>Send invitation email (if SMTP is configured)</span>
             </label>
 
             {latestInviteUrl && (
-              <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3">
-                <code className="truncate text-[11px] font-mono text-emerald-300">
+              <div className="flex items-center justify-between gap-2 rounded-lg border border-signal-500/40 bg-signal-500/10 p-3">
+                <code className="truncate text-[11px] font-mono text-signal-300">
                   {latestInviteUrl}
                 </code>
                 <Button
@@ -709,7 +706,7 @@ export function OrgInvitationsPanel({
                   className="shrink-0 gap-1.5"
                 >
                   {copied ? (
-                    <Check className="h-3.5 w-3.5 text-emerald-400" />
+                    <Check className="h-3.5 w-3.5 text-signal-400" />
                   ) : (
                     <Copy className="h-3.5 w-3.5" />
                   )}
@@ -752,7 +749,7 @@ export function OrgInvitationsPanel({
             invitations.map((inv) => (
               <div
                 key={inv.id}
-                className="flex items-center justify-between gap-3 rounded-lg border border-border bg-zinc-900/50 p-3"
+                className="flex items-center justify-between gap-3 rounded-lg border border-border bg-stone-900/50 p-3"
               >
                 <div className="min-w-0">
                   <div className="flex items-center gap-2">

@@ -21,6 +21,10 @@ import {
 } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Mascot } from "@/components/brand/mascot";
+import { OnAirLamp } from "@/components/brand/on-air-lamp";
+import { EmptyState } from "@/components/brand/empty-state";
+import { cn } from "@/lib/utils";
 import { agentFetchJson } from "@/lib/review-api";
 import {
   getTaskBadgeProps,
@@ -49,6 +53,14 @@ const DEFAULT_METRICS: HomeMetrics = {
   completedTasks: 0,
   connectedRepos: 0,
 };
+
+// Rules between metric cells: 1 column on phones, 2 on tablets, 4 on desktop.
+const METRIC_CELL_BORDERS = [
+  "",
+  "border-t sm:border-t-0 sm:border-l",
+  "border-t lg:border-t-0 lg:border-l",
+  "border-t sm:border-l lg:border-t-0",
+];
 
 export function HomeView({
   canLoadFromApi = false,
@@ -116,133 +128,156 @@ export function HomeView({
     };
   }, [canLoadFromApi, getToken]);
 
+  const isLive = metrics.activeTasks > 0;
+  const metricCells: {
+    label: string;
+    value: number;
+    note: React.ReactNode;
+    icon: React.ComponentType<{ className?: string }>;
+    accent?: boolean;
+  }[] = [
+    {
+      label: "Active Agent Tasks",
+      value: metrics.activeTasks,
+      icon: Play,
+      accent: isLive,
+      note: isLive ? (
+        <>
+          <span className="h-1.5 w-1.5 rounded-full bg-signal-400 shadow-[0_0_6px_var(--color-signal-400)] motion-safe:animate-aoa-blink" />
+          Running in E2B microVM
+        </>
+      ) : (
+        "No active sandboxes"
+      ),
+    },
+    {
+      label: "Awaiting Review",
+      value: metrics.awaitingReview,
+      icon: Clock,
+      note:
+        metrics.awaitingReview > 0
+          ? "Ready for human approval"
+          : "No tasks awaiting approval",
+    },
+    {
+      label: "Verified Pull Requests",
+      value: metrics.completedTasks,
+      icon: CheckCircle2,
+      note:
+        metrics.completedTasks > 0
+          ? "Completed autonomous runs"
+          : "No completed tasks yet",
+    },
+    {
+      label: "Connected Repos",
+      value: metrics.connectedRepos,
+      icon: FolderGit2,
+      note:
+        metrics.connectedRepos > 0
+          ? "GitHub App installed"
+          : "No repositories connected",
+    },
+  ];
+
   return (
-    <div className="space-y-8">
-      {/* Top Welcome and Quick Action Banner */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-border pb-6">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight text-foreground">
-            Developer Mission Control
-          </h1>
-          <p className="text-muted-foreground text-sm mt-1">
-            Autonomous engineering, test execution, and code review in isolated
-            microVM sandboxes.
-          </p>
+    <div className="space-y-10">
+      {/* Mission control band: headline, live lamp, mascot, metrics */}
+      <section className="aoa-frame bg-blueprint relative overflow-hidden rounded-[2px] bg-[oklch(12.4%_0.004_60)]">
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -right-20 -top-32 h-[520px] w-[520px] rounded-full bg-[radial-gradient(circle,oklch(70%_0.195_44/0.14),transparent_62%)]"
+        />
+        <div className="relative grid gap-8 px-6 pb-8 pt-7 md:px-9 lg:grid-cols-[minmax(0,1fr)_auto] lg:items-end">
+          <div>
+            <OnAirLamp
+              live={isLive}
+              label={isLive ? "On air" : "Standing by"}
+            />
+            <h1 className="font-display mt-6 text-[2.6rem] text-bone sm:text-6xl xl:text-[4.25rem]">
+              Developer Mission Control
+            </h1>
+            <p className="mt-4 max-w-xl text-[15px] leading-relaxed text-muted-foreground">
+              Autonomous engineering, test execution, and code review in
+              isolated microVM sandboxes.
+            </p>
+            <div className="mt-7 flex flex-wrap items-center gap-3">
+              <Button asChild className="group h-10 px-5">
+                <Link href="/tasks?new=1">
+                  <PlusCircle className="h-4 w-4 mr-1.5 transition-transform duration-200 group-hover:rotate-90 motion-reduce:transition-none" />
+                  New Task
+                </Link>
+              </Button>
+              <Button asChild variant="outline" className="h-10 px-5">
+                <Link href="/repositories">
+                  <FolderGit2 className="h-4 w-4 mr-1.5" />
+                  Manage Repos
+                </Link>
+              </Button>
+            </div>
+          </div>
+          <Mascot
+            mood={isLive ? "live" : "resting"}
+            framed
+            className="hidden h-[220px] w-auto self-center drop-shadow-[0_24px_40px_rgba(0,0,0,0.55)] lg:block"
+          />
         </div>
-        <div className="flex items-center gap-3">
-          <Button asChild variant="outline" size="sm">
-            <Link href="/repositories">
-              <FolderGit2 className="h-4 w-4 mr-1.5" />
-              Manage Repos
-            </Link>
-          </Button>
-          <Button asChild size="sm" className="group">
-            <Link href="/tasks?new=1">
-              <PlusCircle className="h-4 w-4 mr-1.5 transition-transform duration-200 group-hover:rotate-90 motion-reduce:transition-none" />
-              New Task
-            </Link>
-          </Button>
-        </div>
-      </div>
 
-      {/* Metric Cards Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-xs font-medium text-muted-foreground">
-              Active Agent Tasks
-            </CardTitle>
-            <Play className="h-4 w-4 text-emerald-400" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold font-mono">
-              {metrics.activeTasks}
-            </div>
-            <p className="text-xs text-muted-foreground mt-1 flex items-center gap-1.5">
-              {metrics.activeTasks > 0 ? (
-                <>
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                  Running in E2B microVM
-                </>
-              ) : (
-                "No active sandboxes"
-              )}
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-xs font-medium text-muted-foreground">
-              Awaiting Review
-            </CardTitle>
-            <Clock className="h-4 w-4 text-amber-400" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold font-mono">
-              {metrics.awaitingReview}
-            </div>
-            <p className="text-xs text-muted-foreground mt-1">
-              {metrics.awaitingReview > 0
-                ? "Ready for human approval"
-                : "No tasks awaiting approval"}
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-xs font-medium text-muted-foreground">
-              Verified Pull Requests
-            </CardTitle>
-            <CheckCircle2 className="h-4 w-4 text-emerald-400" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold font-mono">
-              {metrics.completedTasks}
-            </div>
-            <p className="text-xs text-muted-foreground mt-1">
-              {metrics.completedTasks > 0
-                ? "Completed autonomous runs"
-                : "No completed tasks yet"}
-            </p>
-          </CardContent>
-        </Card>
-
-        <Card>
-          <CardHeader className="flex flex-row items-center justify-between pb-2">
-            <CardTitle className="text-xs font-medium text-muted-foreground">
-              Connected Repos
-            </CardTitle>
-            <FolderGit2 className="h-4 w-4 text-blue-400" />
-          </CardHeader>
-          <CardContent>
-            <div className="text-2xl font-bold font-mono">
-              {metrics.connectedRepos}
-            </div>
-            <p className="text-xs text-muted-foreground mt-1">
-              {metrics.connectedRepos > 0
-                ? "GitHub App installed"
-                : "No repositories connected"}
-            </p>
-          </CardContent>
-        </Card>
-      </div>
+        {/* Metric strip */}
+        <dl className="relative grid grid-cols-1 border-t border-dashed border-[oklch(95%_0.01_80/0.14)] bg-background/70 backdrop-blur sm:grid-cols-2 lg:grid-cols-4">
+          {metricCells.map((cell, idx) => {
+            const Icon = cell.icon;
+            return (
+              <div
+                key={cell.label}
+                className={cn(
+                  "flex flex-col gap-3 border-border px-6 py-5 md:px-9",
+                  METRIC_CELL_BORDERS[idx]
+                )}
+              >
+                <dt className="eyebrow flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
+                  <span>{cell.label}</span>
+                  <Icon
+                    className={cn(
+                      "h-3.5 w-3.5",
+                      cell.accent
+                        ? "text-signal-400"
+                        : "text-muted-foreground/70"
+                    )}
+                  />
+                </dt>
+                <dd className="space-y-1.5">
+                  <div
+                    className={cn(
+                      "font-display text-5xl tabular-nums",
+                      cell.accent ? "text-signal-400" : "text-foreground"
+                    )}
+                  >
+                    {cell.value}
+                  </div>
+                  <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                    {cell.note}
+                  </p>
+                </dd>
+              </div>
+            );
+          })}
+        </dl>
+      </section>
 
       {/* Main Content: Recent Tasks & System Health */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Recent Tasks List */}
         <div className="lg:col-span-2 space-y-4">
           <div className="flex items-center justify-between">
-            <h2 className="text-lg font-semibold tracking-tight text-foreground">
+            <h2 className="font-wide text-xl font-bold text-foreground">
               Recent Execution Tasks
             </h2>
             <Link
               href="/tasks"
-              className="text-xs text-muted-foreground hover:text-foreground flex items-center gap-1 transition-colors"
+              className="eyebrow group flex items-center gap-1.5 text-[10px] text-muted-foreground transition-colors hover:text-signal-400"
             >
               View all tasks
-              <ArrowRight className="h-3 w-3" />
+              <ArrowRight className="h-3 w-3 transition-transform group-hover:translate-x-0.5" />
             </Link>
           </div>
 
@@ -252,9 +287,15 @@ export function HomeView({
                 Loading recent tasks...
               </div>
             ) : recentTasks.length === 0 ? (
-              <div className="p-8 text-center text-sm text-muted-foreground">
-                No recent execution tasks yet.
-              </div>
+              <EmptyState
+                title="No recent execution tasks yet."
+                description="Start a task and the agent's run shows up here, live."
+                action={
+                  <Button asChild size="sm" variant="outline">
+                    <Link href="/tasks?new=1">Start a task</Link>
+                  </Button>
+                }
+              />
             ) : (
               recentTasks.map((task) => {
                 const badge = getTaskBadgeProps(task.status);
@@ -262,7 +303,7 @@ export function HomeView({
                   <Link
                     key={task.id}
                     href={`/tasks/${task.id}`}
-                    className="flex flex-col sm:flex-row sm:items-center justify-between p-4 hover:bg-muted/50 transition-colors gap-3"
+                    className="group flex flex-col justify-between gap-3 p-4 transition-colors hover:bg-accent/50 focus-visible:bg-accent/50 focus-visible:outline-none sm:flex-row sm:items-center"
                   >
                     <div className="space-y-1 min-w-0">
                       <div className="flex items-center gap-2">
@@ -273,7 +314,7 @@ export function HomeView({
                           {task.repo}
                         </span>
                       </div>
-                      <h3 className="text-sm font-medium text-foreground truncate">
+                      <h3 className="truncate text-sm font-medium text-foreground transition-colors group-hover:text-bone">
                         {task.title}
                       </h3>
                       <div className="flex items-center gap-3 text-xs text-muted-foreground font-mono">
@@ -295,7 +336,7 @@ export function HomeView({
 
         {/* System Architecture and Sandboxes Panel */}
         <div className="space-y-4">
-          <h2 className="text-lg font-semibold tracking-tight text-foreground">
+          <h2 className="font-wide text-xl font-bold text-foreground">
             Platform Infrastructure
           </h2>
 
@@ -303,7 +344,7 @@ export function HomeView({
             <Card>
               <CardHeader className="pb-3">
                 <CardTitle className="text-sm font-semibold flex items-center gap-2">
-                  <Cpu className="h-4 w-4 text-emerald-400" />
+                  <Cpu className="h-4 w-4 text-signal-400" />
                   Sandbox Execution Runtime
                 </CardTitle>
                 <CardDescription className="text-xs">
@@ -335,7 +376,7 @@ export function HomeView({
             <Card>
               <CardHeader className="pb-3">
                 <CardTitle className="text-sm font-semibold flex items-center gap-2">
-                  <Layers className="h-4 w-4 text-blue-400" />
+                  <Layers className="h-4 w-4 text-stone-300" />
                   Engine Services
                 </CardTitle>
                 <CardDescription className="text-xs">
@@ -345,8 +386,8 @@ export function HomeView({
               <CardContent className="space-y-2 text-xs">
                 <div className="flex justify-between py-1 border-b border-border/50">
                   <span className="text-muted-foreground">FastAPI Engine</span>
-                  <span className="text-emerald-400 font-mono font-medium flex items-center gap-1">
-                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
+                  <span className="text-signal-400 font-mono font-medium flex items-center gap-1">
+                    <span className="h-1.5 w-1.5 rounded-full bg-signal-400" />
                     Online (port 8000)
                   </span>
                 </div>

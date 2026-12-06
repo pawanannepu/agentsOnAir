@@ -203,12 +203,12 @@ export function AnalyticsView({
   return (
     <div className="space-y-6">
       {/* Header & Controls */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="flex flex-col justify-between gap-5 border-b border-dashed border-[oklch(95%_0.01_80/0.14)] pb-7 md:flex-row md:items-end">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-foreground">
+          <h1 className="font-display text-[2.4rem] text-bone lg:text-[3.1rem]">
             Quality & Turnaround Analytics
           </h1>
-          <p className="text-sm text-muted-foreground mt-0.5">
+          <p className="mt-3 max-w-2xl text-[15px] leading-relaxed text-muted-foreground">
             Track code review turnaround, autonomous task execution speed,
             finding acceptance rate, and daily AI spend.
           </p>
@@ -307,7 +307,7 @@ export function AnalyticsView({
               <CardHeader className="pb-2">
                 <CardDescription className="text-xs flex items-center justify-between">
                   <span>PR Review Turnaround</span>
-                  <Clock className="h-3.5 w-3.5 text-emerald-400" />
+                  <Clock className="h-3.5 w-3.5 text-signal-400" />
                 </CardDescription>
                 <CardTitle className="text-2xl font-mono">
                   {formatDurationMs(data.kpis.turnaround_p50_ms)}
@@ -323,7 +323,7 @@ export function AnalyticsView({
               <CardHeader className="pb-2">
                 <CardDescription className="text-xs flex items-center justify-between">
                   <span>Autonomous Task Active</span>
-                  <BarChart3 className="h-3.5 w-3.5 text-sky-400" />
+                  <BarChart3 className="h-3.5 w-3.5 text-stone-300" />
                 </CardDescription>
                 <CardTitle className="text-2xl font-mono">
                   {formatDurationMs(data.kpis.task_turnaround_p50_ms)}
@@ -339,7 +339,7 @@ export function AnalyticsView({
               <CardHeader className="pb-2">
                 <CardDescription className="text-xs flex items-center justify-between">
                   <span>Finding Acceptance Rate</span>
-                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
+                  <CheckCircle2 className="h-3.5 w-3.5 text-signal-400" />
                 </CardDescription>
                 <CardTitle className="text-2xl font-mono">
                   {data.kpis.acceptance_rate !== null
@@ -431,7 +431,7 @@ export function AnalyticsView({
                                 width={barWidth}
                                 height={autoH}
                                 rx={1.5}
-                                className="fill-sky-400/85"
+                                className="fill-stone-300/85"
                               />
                             )}
                             {prH > 0 && (
@@ -441,7 +441,7 @@ export function AnalyticsView({
                                 width={barWidth}
                                 height={prH}
                                 rx={1.5}
-                                className="fill-emerald-400"
+                                className="fill-signal-400"
                               />
                             )}
                           </g>
@@ -450,11 +450,11 @@ export function AnalyticsView({
                     </svg>
                     <div className="flex items-center gap-4 text-[11px] text-muted-foreground font-mono">
                       <span className="flex items-center gap-1.5">
-                        <span className="h-2.5 w-2.5 rounded-sm bg-emerald-400" />
+                        <span className="h-2.5 w-2.5 rounded-sm bg-signal-400" />
                         PR Review
                       </span>
                       <span className="flex items-center gap-1.5">
-                        <span className="h-2.5 w-2.5 rounded-sm bg-sky-400" />
+                        <span className="h-2.5 w-2.5 rounded-sm bg-stone-300" />
                         Forge + Reviewer
                       </span>
                     </div>
@@ -505,14 +505,14 @@ export function AnalyticsView({
                       <polyline
                         fill="none"
                         stroke="currentColor"
-                        className="text-emerald-400"
+                        className="text-signal-400"
                         strokeWidth="2"
                         points={prPoints}
                       />
                       <polyline
                         fill="none"
                         stroke="currentColor"
-                        className="text-sky-400"
+                        className="text-stone-300"
                         strokeWidth="2"
                         strokeDasharray="4 2"
                         points={taskPoints}
@@ -520,11 +520,11 @@ export function AnalyticsView({
                     </svg>
                     <div className="flex items-center gap-4 text-[11px] text-muted-foreground font-mono">
                       <span className="flex items-center gap-1.5">
-                        <span className="h-0.5 w-4 bg-emerald-400" />
+                        <span className="h-0.5 w-4 bg-signal-400" />
                         PR Review p50
                       </span>
                       <span className="flex items-center gap-1.5">
-                        <span className="h-0.5 w-4 bg-sky-400" />
+                        <span className="h-0.5 w-4 bg-stone-300" />
                         Task Active p50
                       </span>
                     </div>
@@ -555,7 +555,7 @@ export function AnalyticsView({
                         </div>
                         <div className="h-2 w-full rounded-full bg-secondary overflow-hidden">
                           <div
-                            className="h-full bg-emerald-500 transition-all"
+                            className="h-full bg-signal-500 transition-all"
                             style={{
                               width: `${count > 0 ? Math.max(4, pct) : 0}%`,
                             }}
@@ -594,7 +594,7 @@ export function AnalyticsView({
                       </div>
                       <div className="h-2 w-full rounded-full bg-secondary overflow-hidden">
                         <div
-                          className="h-full bg-sky-500 transition-all"
+                          className="h-full bg-stone-300 transition-all"
                           style={{
                             width: `${count > 0 ? Math.max(4, pct) : 0}%`,
                           }}
@@ -609,7 +609,7 @@ export function AnalyticsView({
             <Card className="lg:col-span-1">
               <CardHeader className="pb-2">
                 <CardTitle className="text-sm flex items-center gap-1.5">
-                  <ShieldCheck className="h-4 w-4 text-emerald-400" />
+                  <ShieldCheck className="h-4 w-4 text-signal-400" />
                   Top Custom Rules
                 </CardTitle>
                 <CardDescription className="text-xs">

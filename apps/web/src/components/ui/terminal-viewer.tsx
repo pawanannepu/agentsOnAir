@@ -40,16 +40,16 @@ function getLineAccentClass(plainLine: string): string {
     trimmed.startsWith("[task:complete]") ||
     trimmed.startsWith("[baseline:pass]")
   ) {
-    return "border-l-emerald-500/60 bg-emerald-500/[0.04]";
+    return "border-l-signal-500/60 bg-signal-500/[0.04]";
   }
   if (trimmed.startsWith("[task:rerun]")) {
-    return "border-l-cyan-400/70 bg-cyan-500/[0.05]";
+    return "border-l-signal-300/70 bg-signal-500/[0.05]";
   }
   if (
     trimmed.startsWith("[agent:llm]") ||
     trimmed.startsWith("[agent:reviewer]")
   ) {
-    return "border-l-violet-400/40";
+    return "border-l-stone-400/40";
   }
   if (trimmed.startsWith("[tool:")) {
     return "border-l-amber-400/40";
@@ -60,7 +60,7 @@ function getLineAccentClass(plainLine: string): string {
     trimmed.startsWith("[baseline:") ||
     trimmed.startsWith("[publish:")
   ) {
-    return "border-l-sky-400/40";
+    return "border-l-stone-600/60";
   }
   return "border-l-transparent";
 }
@@ -203,18 +203,18 @@ export function TerminalViewer({
   return (
     <div
       className={cn(
-        "flex flex-col h-full min-w-0 rounded-xl border border-border bg-zinc-950 font-mono text-xs overflow-hidden shadow-sm",
+        "flex flex-col h-full min-w-0 rounded-xl border border-border bg-stone-950 font-mono text-xs overflow-hidden shadow-sm",
         className
       )}
     >
       {/* Responsive Header Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2.5 border-b border-border bg-zinc-900/60 backdrop-blur">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2.5 border-b border-border bg-stone-900/60 backdrop-blur">
         <div className="flex items-center gap-2 min-w-0">
-          <Terminal className="h-4 w-4 text-emerald-400 shrink-0" />
-          <span className="font-semibold text-zinc-200 truncate">{title}</span>
+          <Terminal className="h-4 w-4 text-signal-400 shrink-0" />
+          <span className="font-semibold text-stone-200 truncate">{title}</span>
           {isStreaming && (
-            <span className="flex items-center gap-1.5 text-[10px] text-emerald-400 font-mono px-2 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20 shrink-0">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+            <span className="flex items-center gap-1.5 text-[10px] text-signal-400 font-mono px-2 py-0.5 rounded-full bg-signal-500/10 border border-signal-500/20 shrink-0">
+              <span className="h-1.5 w-1.5 rounded-full bg-signal-400 animate-pulse" />
               Live
             </span>
           )}
@@ -223,13 +223,13 @@ export function TerminalViewer({
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           {/* Search bar */}
           <div className="relative flex-1 sm:flex-none sm:w-52 md:w-60 min-w-[140px]">
-            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-zinc-500" />
+            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-stone-500" />
             <Input
               type="text"
               placeholder="Search logs..."
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              className="h-7 pl-8 pr-2 text-xs bg-zinc-900/80 border-zinc-800 text-zinc-200"
+              className="h-7 pl-8 pr-2 text-xs bg-stone-900/80 border-stone-800 text-stone-200"
             />
           </div>
 
@@ -241,10 +241,10 @@ export function TerminalViewer({
             onClick={() => setWrapLines((v) => !v)}
             aria-pressed={wrapLines}
             className={cn(
-              "h-7 px-2 text-xs hover:bg-zinc-800",
+              "h-7 px-2 text-xs hover:bg-stone-800",
               wrapLines
-                ? "text-emerald-300 bg-emerald-500/10"
-                : "text-zinc-400 hover:text-zinc-100"
+                ? "text-signal-300 bg-signal-500/10"
+                : "text-stone-400 hover:text-stone-100"
             )}
             title={wrapLines ? "Disable line wrapping" : "Wrap long lines"}
           >
@@ -260,13 +260,13 @@ export function TerminalViewer({
             variant="ghost"
             size="sm"
             onClick={handleCopy}
-            className="h-7 px-2.5 text-xs text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800"
+            className="h-7 px-2.5 text-xs text-stone-400 hover:text-stone-100 hover:bg-stone-800"
             title="Copy clean log lines"
           >
             {copied ? (
               <>
-                <Check className="h-3.5 w-3.5 text-emerald-400 mr-1" />
-                <span className="text-emerald-400">Copied</span>
+                <Check className="h-3.5 w-3.5 text-signal-400 mr-1" />
+                <span className="text-signal-400">Copied</span>
               </>
             ) : (
               <>
@@ -282,10 +282,10 @@ export function TerminalViewer({
       <div
         ref={parentRef}
         onScroll={handleScroll}
-        className="flex-1 overflow-auto py-2 text-zinc-300 relative select-text min-h-[260px]"
+        className="flex-1 overflow-auto py-2 text-stone-300 relative select-text min-h-[260px]"
       >
         {totalMatchingCount === 0 ? (
-          <div className="flex items-center justify-center h-full text-zinc-500 italic py-12 px-4 text-center">
+          <div className="flex items-center justify-center h-full text-stone-500 italic py-12 px-4 text-center">
             {searchQuery
               ? "No matching log lines found"
               : "Waiting for log stream..."}
@@ -297,7 +297,7 @@ export function TerminalViewer({
                 <button
                   type="button"
                   onClick={() => setTailLimit((prev) => prev + LOAD_MORE_STEP)}
-                  className="inline-flex items-center gap-1.5 rounded-md border border-zinc-800 bg-zinc-900/70 px-2.5 py-1 text-[11px] text-zinc-300 hover:bg-zinc-800 transition-colors cursor-pointer"
+                  className="inline-flex items-center gap-1.5 rounded-md border border-stone-800 bg-stone-900/70 px-2.5 py-1 text-[11px] text-stone-300 hover:bg-stone-800 transition-colors cursor-pointer"
                 >
                   <ChevronUp className="h-3 w-3" />
                   Load earlier lines ({visibleSlice.hiddenCount} hidden)
@@ -314,11 +314,11 @@ export function TerminalViewer({
                 <div
                   key={originalIndex}
                   className={cn(
-                    "flex items-start gap-2 sm:gap-3 px-2 sm:px-3 py-[3px] border-l-2 hover:bg-zinc-900/60 transition-colors font-mono text-[11px] sm:text-xs leading-[1.55]",
+                    "flex items-start gap-2 sm:gap-3 px-2 sm:px-3 py-[3px] border-l-2 hover:bg-stone-900/60 transition-colors font-mono text-[11px] sm:text-xs leading-[1.55]",
                     accentClass
                   )}
                 >
-                  <span className="w-9 sm:w-11 shrink-0 select-none text-right tabular-nums text-zinc-600 text-[10px] sm:text-[11px] pt-[1px]">
+                  <span className="w-9 sm:w-11 shrink-0 select-none text-right tabular-nums text-stone-600 text-[10px] sm:text-[11px] pt-[1px]">
                     {originalIndex + 1}
                   </span>
                   <span
@@ -342,12 +342,12 @@ export function TerminalViewer({
           <button
             onClick={scrollToBottom}
             type="button"
-            className="sticky bottom-3 float-right mr-3 z-10 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 shadow-lg text-xs font-medium hover:bg-emerald-500/30 transition-all"
+            className="sticky bottom-3 float-right mr-3 z-10 flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-signal-500/20 border border-signal-500/40 text-signal-300 shadow-lg text-xs font-medium hover:bg-signal-500/30 transition-all"
           >
             <ArrowDown className="h-3.5 w-3.5" />
             <span>Scroll to bottom</span>
             {unreadCount > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full bg-emerald-500 text-zinc-950 text-[10px] font-bold">
+              <span className="px-1.5 py-0.2 rounded-full bg-signal-500 text-stone-950 text-[10px] font-bold">
                 +{unreadCount}
               </span>
             )}
@@ -356,7 +356,7 @@ export function TerminalViewer({
       </div>
 
       {/* Responsive Terminal Footer Info */}
-      <div className="px-3 sm:px-4 py-1.5 border-t border-zinc-800 bg-zinc-900/40 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
+      <div className="px-3 sm:px-4 py-1.5 border-t border-stone-800 bg-stone-900/40 flex flex-wrap items-center justify-between gap-2 text-[11px] text-stone-500">
         <span>
           {visibleSlice.hiddenCount > 0
             ? `Showing ${visibleSlice.indices.length} of ${totalMatchingCount} lines`

@@ -3,7 +3,7 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
 const badgeVariants = cva(
-  "inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2",
+  "inline-flex items-center gap-1.5 whitespace-nowrap rounded-[5px] border px-2 py-0.5 text-xs font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-ring focus:ring-offset-2 focus:ring-offset-background",
   {
     variants: {
       variant: {
@@ -14,13 +14,20 @@ const badgeVariants = cva(
         destructive:
           "border-transparent bg-destructive text-destructive-foreground shadow hover:bg-destructive/80",
         outline: "border-border text-foreground",
-        queued: "border-transparent bg-zinc-800 text-zinc-300",
-        running: "border-emerald-500/30 bg-emerald-500/10 text-emerald-400",
-        waiting: "border-amber-500/30 bg-amber-500/10 text-amber-400",
-        awaiting_approval: "border-amber-500/30 bg-amber-500/10 text-amber-400",
-        succeeded: "border-emerald-500/30 bg-emerald-500/10 text-emerald-400",
-        failed: "border-rose-500/30 bg-rose-500/10 text-rose-400",
-        cancelled: "border-zinc-700 bg-zinc-900/50 text-zinc-500",
+        queued:
+          "border-stone-700 bg-stone-800/70 text-stone-300 font-mono text-[10.5px] uppercase tracking-[0.08em]",
+        running:
+          "border-signal-500/50 bg-signal-500/12 text-signal-300 font-mono text-[10.5px] uppercase tracking-[0.08em] shadow-[0_0_14px_-4px_var(--color-signal-500)]",
+        waiting:
+          "border-amber-400/35 bg-amber-400/10 text-amber-300 font-mono text-[10.5px] uppercase tracking-[0.08em]",
+        awaiting_approval:
+          "border-amber-400/35 bg-amber-400/10 text-amber-300 font-mono text-[10.5px] uppercase tracking-[0.08em]",
+        succeeded:
+          "border-success/35 bg-success/10 text-success font-mono text-[10.5px] uppercase tracking-[0.08em]",
+        failed:
+          "border-rose-500/40 bg-rose-500/10 text-rose-300 font-mono text-[10.5px] uppercase tracking-[0.08em]",
+        cancelled:
+          "border-stone-700 bg-stone-900/50 text-stone-400 font-mono text-[10.5px] uppercase tracking-[0.08em]",
       },
     },
     defaultVariants: {

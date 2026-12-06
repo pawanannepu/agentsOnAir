@@ -874,7 +874,7 @@ export function TaskDetailClient({
                 {taskId}
               </span>
             </div>
-            <h1 className="text-lg font-bold tracking-tight text-foreground mt-1">
+            <h1 className="font-wide mt-1.5 text-2xl font-bold leading-tight text-bone">
               {taskMeta.title}
             </h1>
           </div>
@@ -962,7 +962,7 @@ export function TaskDetailClient({
                     size="sm"
                     disabled={isDecidingApproval}
                     onClick={() => void handleApprovalDecision("approved")}
-                    className="gap-1.5 bg-emerald-600 text-white hover:bg-emerald-500"
+                    className="gap-1.5 bg-signal-600 text-white hover:bg-signal-500"
                   >
                     {isDecidingApproval ? (
                       <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1025,7 +1025,7 @@ export function TaskDetailClient({
                     }}
                     className={
                       selectedOption === option
-                        ? "bg-amber-500 text-zinc-950 font-medium hover:bg-amber-400"
+                        ? "bg-amber-500 text-stone-950 font-medium hover:bg-amber-400"
                         : "border-amber-500/30 text-amber-200 hover:bg-amber-500/20"
                     }
                   >
@@ -1049,7 +1049,7 @@ export function TaskDetailClient({
                 type="submit"
                 size="sm"
                 disabled={isResponding}
-                className="bg-amber-500 text-zinc-950 hover:bg-amber-400 font-medium gap-1.5"
+                className="bg-amber-500 text-stone-950 hover:bg-amber-400 font-medium gap-1.5"
               >
                 {isResponding ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -1076,7 +1076,7 @@ export function TaskDetailClient({
             <CardContent className="space-y-3 text-xs">
               <div className="flex items-start justify-between gap-3 py-1 border-b border-border/50">
                 <span className="text-muted-foreground flex items-center gap-1.5 shrink-0">
-                  <FolderGit2 className="h-3.5 w-3.5 text-blue-400" />
+                  <FolderGit2 className="h-3.5 w-3.5 text-stone-300" />
                   Repository
                 </span>
                 <span className="font-mono font-medium text-foreground text-right break-all min-w-0">
@@ -1085,7 +1085,7 @@ export function TaskDetailClient({
               </div>
               <div className="flex items-start justify-between gap-3 py-1 border-b border-border/50">
                 <span className="text-muted-foreground flex items-center gap-1.5 shrink-0">
-                  <GitBranch className="h-3.5 w-3.5 text-zinc-400" />
+                  <GitBranch className="h-3.5 w-3.5 text-stone-400" />
                   Branch
                 </span>
                 <span className="font-mono font-medium text-foreground text-right break-all min-w-0">
@@ -1094,16 +1094,16 @@ export function TaskDetailClient({
               </div>
               <div className="flex items-start justify-between gap-3 py-1 border-b border-border/50">
                 <span className="text-muted-foreground flex items-center gap-1.5 shrink-0">
-                  <Cpu className="h-3.5 w-3.5 text-emerald-400" />
+                  <Cpu className="h-3.5 w-3.5 text-signal-400" />
                   Sandbox
                 </span>
-                <span className="font-mono font-medium text-emerald-400 text-right break-all min-w-0">
+                <span className="font-mono font-medium text-signal-400 text-right break-all min-w-0">
                   {sandboxDisplay}
                 </span>
               </div>
               <div className="flex items-start justify-between gap-3 py-1 border-b border-border/50">
                 <span className="text-muted-foreground flex items-center gap-1.5 shrink-0">
-                  <Clock className="h-3.5 w-3.5 text-zinc-400" />
+                  <Clock className="h-3.5 w-3.5 text-stone-400" />
                   Elapsed
                 </span>
                 <span className="font-mono text-foreground text-right">
@@ -1112,7 +1112,7 @@ export function TaskDetailClient({
               </div>
               <div className="flex items-start justify-between gap-3 py-1">
                 <span className="text-muted-foreground flex items-center gap-1.5 shrink-0">
-                  <Layers className="h-3.5 w-3.5 text-purple-400" />
+                  <Layers className="h-3.5 w-3.5 text-stone-300" />
                   Agent Model
                 </span>
                 <span
@@ -1129,7 +1129,7 @@ export function TaskDetailClient({
           <Card>
             <CardHeader className="pb-2">
               <CardTitle className="text-sm font-semibold flex items-center gap-1.5">
-                <DollarSign className="h-4 w-4 text-emerald-400" />
+                <DollarSign className="h-4 w-4 text-signal-400" />
                 Budget & Usage Meter
               </CardTitle>
             </CardHeader>
@@ -1158,7 +1158,7 @@ export function TaskDetailClient({
                       ? "h-full bg-destructive transition-all"
                       : costPct >= 70
                         ? "h-full bg-amber-500 transition-all"
-                        : "h-full bg-emerald-500 transition-all"
+                        : "h-full bg-signal-500 transition-all"
                   }
                   style={{ width: `${costPct}%` }}
                 />
@@ -1181,7 +1181,7 @@ export function TaskDetailClient({
                     >
                       {copiedError ? (
                         <>
-                          <Check className="h-3 w-3 text-emerald-400" />
+                          <Check className="h-3 w-3 text-signal-400" />
                           <span>Copied</span>
                         </>
                       ) : (
@@ -1267,29 +1267,29 @@ export function TaskDetailClient({
                     return (
                       <div key={step.node} className="relative">
                         {isDone && (
-                          <span className="absolute -left-[31px] top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-emerald-500 text-zinc-950 font-bold text-[10px]">
+                          <span className="absolute -left-[31px] top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-signal-500 text-stone-950 font-bold text-[10px]">
                             ✓
                           </span>
                         )}
                         {isRunning && (
-                          <span className="absolute -left-[31px] top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-emerald-400 animate-pulse text-zinc-950 font-bold text-[10px]">
+                          <span className="absolute -left-[31px] top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-signal-400 animate-pulse text-stone-950 font-bold text-[10px]">
                             ●
                           </span>
                         )}
                         {isFailed && (
-                          <span className="absolute -left-[31px] top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-rose-500 text-zinc-950 font-bold text-[10px]">
+                          <span className="absolute -left-[31px] top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-rose-500 text-stone-950 font-bold text-[10px]">
                             ✕
                           </span>
                         )}
                         {!isDone && !isRunning && !isFailed && (
-                          <span className="absolute -left-[31px] top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-zinc-800 text-zinc-400 text-[10px]">
+                          <span className="absolute -left-[31px] top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-stone-800 text-stone-400 text-[10px]">
                             ○
                           </span>
                         )}
                         <div
                           className={
                             isRunning
-                              ? "font-medium text-emerald-400"
+                              ? "font-medium text-signal-400"
                               : isFailed
                                 ? "font-medium text-rose-400"
                                 : "font-medium text-foreground"
@@ -1346,7 +1346,7 @@ export function TaskDetailClient({
               }
             >
               <div className="flex items-center gap-2 min-w-0">
-                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-emerald-400" />
+                <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-signal-400" />
                 <span className="truncate font-medium text-foreground">
                   {describeWorkflowStep(activeStep?.node, status)}
                 </span>
@@ -1359,7 +1359,7 @@ export function TaskDetailClient({
                   provider (Abort anytime if stalled)
                 </span>
               ) : activeStep ? (
-                <span className="font-mono text-[11px] text-emerald-400 shrink-0">
+                <span className="font-mono text-[11px] text-signal-400 shrink-0">
                   {activeStep.node}
                 </span>
               ) : null}

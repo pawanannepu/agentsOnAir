@@ -46,8 +46,8 @@ export function ConsoleLayout({
         <div className="flex-1 flex flex-col min-w-0">
           <Header onOpenCommand={() => setCommandOpen(true)} />
 
-          <main className="flex-1 overflow-auto p-6 md:p-8">
-            <div className="max-w-7xl mx-auto w-full">{children}</div>
+          <main className="flex-1 overflow-auto p-4 sm:p-6 md:p-8 lg:px-10">
+            <div className="aoa-enter mx-auto w-full max-w-7xl">{children}</div>
           </main>
         </div>
 

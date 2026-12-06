@@ -68,11 +68,11 @@ async function OrganizationOnboardingContent() {
 export default function OrganizationOnboardingPage() {
   return (
     <div className="w-full space-y-6">
-      <div className="text-center space-y-1.5">
-        <h1 className="text-xl font-bold tracking-tight text-foreground">
+      <div className="space-y-3">
+        <h1 className="font-display text-[2.3rem] text-foreground sm:text-[2.6rem]">
           Set up your organization
         </h1>
-        <p className="text-xs text-muted-foreground">
+        <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">
           Every repository, sandbox run, and audit log is isolated per local
           organization.
         </p>

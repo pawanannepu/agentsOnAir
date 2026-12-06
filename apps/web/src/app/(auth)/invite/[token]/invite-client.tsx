@@ -50,7 +50,7 @@ export function InviteAcceptClient({
 
   if (!preview) {
     return (
-      <Card className="w-full border-border bg-card shadow-xl">
+      <Card className="w-full border-border bg-card/85 shadow-[0_30px_70px_-30px_oklch(0%_0_0/0.9),inset_0_1px_0_oklch(100%_0_0/0.04)]">
         <CardHeader>
           <CardTitle className="flex items-center gap-2 text-base text-rose-300">
             <ShieldAlert className="h-4 w-4" aria-hidden="true" />
@@ -110,21 +110,21 @@ export function InviteAcceptClient({
 
   return (
     <div className="w-full space-y-6">
-      <div className="text-center space-y-1.5">
-        <h1 className="text-xl font-bold tracking-tight text-foreground">
+      <div className="space-y-3">
+        <h1 className="font-display text-[2.3rem] text-foreground sm:text-[2.6rem]">
           Organization Invitation
         </h1>
-        <p className="text-xs text-muted-foreground">
+        <p className="max-w-sm text-sm leading-relaxed text-muted-foreground">
           Join <strong>{preview.org_name}</strong> on agentsOnAir.
         </p>
       </div>
 
-      <Card className="w-full border-border bg-card shadow-xl">
+      <Card className="w-full border-border bg-card/85 shadow-[0_30px_70px_-30px_oklch(0%_0_0/0.9),inset_0_1px_0_oklch(100%_0_0/0.04)]">
         <CardHeader>
           <CardTitle className="flex items-center justify-between gap-2 text-base">
             <span className="flex items-center gap-2 truncate">
               <Building2
-                className="h-4 w-4 text-emerald-400 shrink-0"
+                className="h-4 w-4 text-signal-400 shrink-0"
                 aria-hidden="true"
               />
               <span className="truncate">{preview.org_name}</span>

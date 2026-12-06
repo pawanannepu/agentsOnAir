@@ -17,7 +17,7 @@ export function DialogOverlay({
   return (
     <DialogPrimitive.Overlay
       className={cn(
-        "aoa-overlay-animate fixed inset-0 z-50 bg-black/80 backdrop-blur-sm",
+        "aoa-overlay-animate fixed inset-0 z-50 bg-[oklch(8%_0.004_60/0.82)] backdrop-blur-sm",
         className
       )}
       {...props}
@@ -35,7 +35,7 @@ export function DialogContent({
       <DialogOverlay />
       <DialogPrimitive.Content
         className={cn(
-          "aoa-dialog-animate fixed left-[50%] top-[50%] z-50 grid w-full max-w-lg translate-x-[-50%] translate-y-[-50%] gap-4 border border-border bg-card p-6 shadow-2xl rounded-xl",
+          "aoa-dialog-animate fixed left-[50%] top-[50%] z-50 grid w-full max-w-lg translate-x-[-50%] translate-y-[-50%] gap-4 border border-border bg-popover p-6 shadow-[0_30px_80px_-20px_oklch(0%_0_0/0.85),inset_0_1px_0_oklch(100%_0_0/0.05)] rounded-xl",
           className
         )}
         {...props}
@@ -87,7 +87,7 @@ export function DialogTitle({
   return (
     <DialogPrimitive.Title
       className={cn(
-        "text-lg font-semibold leading-none tracking-tight text-foreground",
+        "font-wide text-lg font-bold leading-tight text-foreground",
         className
       )}
       {...props}

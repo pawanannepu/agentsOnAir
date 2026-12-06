@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { EmptyState } from "@/components/brand/empty-state";
 import Link from "next/link";
 import {
   PlusCircle,
@@ -246,12 +247,12 @@ export function TasksView({
   return (
     <div className="space-y-6">
       {/* Header with Title and Create Button */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="flex flex-col justify-between gap-5 border-b border-dashed border-[oklch(95%_0.01_80/0.14)] pb-7 sm:flex-row sm:items-end">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-foreground">
+          <h1 className="font-display text-[2.4rem] text-bone lg:text-[3.1rem]">
             Agent Tasks
           </h1>
-          <p className="text-sm text-muted-foreground mt-0.5">
+          <p className="mt-3 max-w-2xl text-[15px] leading-relaxed text-muted-foreground">
             Monitor autonomous tasks, sandbox runs, and review statuses across
             all connected repositories.
           </p>
@@ -278,7 +279,7 @@ export function TasksView({
                 <span
                   aria-hidden="true"
                   data-testid="running-tasks-dot"
-                  className="h-1.5 w-1.5 rounded-full bg-emerald-400"
+                  className="h-1.5 w-1.5 rounded-full bg-signal-400"
                 />
               )}
             </TabsTrigger>
@@ -337,9 +338,13 @@ export function TasksView({
               <TableRow>
                 <TableCell
                   colSpan={7}
-                  className="h-32 text-center text-muted-foreground"
+                  className="text-center text-muted-foreground"
                 >
-                  {emptyMessage}
+                  <EmptyState
+                    title={emptyMessage}
+                    mood={tasks.length === 0 ? "resting" : "lost"}
+                    className="py-8"
+                  />
                 </TableCell>
               </TableRow>
             ) : (
@@ -355,10 +360,10 @@ export function TasksView({
                     <TableCell className="font-medium text-foreground">
                       <Link
                         href={`/tasks/${task.id}`}
-                        className="flex items-center gap-1.5 hover:text-emerald-400 transition-colors"
+                        className="flex items-center gap-1.5 hover:text-signal-400 transition-colors"
                       >
                         <span className="truncate max-w-md">{task.title}</span>
-                        <ArrowUpRight className="h-3.5 w-3.5 opacity-0 group-hover:opacity-100 transition-opacity text-emerald-400 shrink-0" />
+                        <ArrowUpRight className="h-3.5 w-3.5 opacity-0 group-hover:opacity-100 transition-opacity text-signal-400 shrink-0" />
                       </Link>
                     </TableCell>
                     <TableCell className="hidden md:table-cell font-mono text-xs text-muted-foreground">
@@ -384,7 +389,7 @@ export function TasksView({
                             onClick={() => void handleRerunTask(task)}
                             aria-label={`Re-run task ${task.title}`}
                             title="Re-run task"
-                            className="h-7 w-7 p-0 text-emerald-400 hover:text-emerald-300 hover:bg-emerald-500/10"
+                            className="h-7 w-7 p-0 text-signal-400 hover:text-signal-300 hover:bg-signal-500/10"
                           >
                             {rerunningTaskId === task.id ? (
                               <Loader2

@@ -227,6 +227,6 @@ describe("review-api client helpers (covers: AC-4)", () => {
     expect(severityToneClass("critical")).toContain("rose");
     expect(severityToneClass("major")).toContain("amber");
     expect(severityToneClass("minor")).toContain("sky");
-    expect(severityToneClass("info")).toContain("zinc");
+    expect(severityToneClass("info")).toContain("stone");
   });
 });
