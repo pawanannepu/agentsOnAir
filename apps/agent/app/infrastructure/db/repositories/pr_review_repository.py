@@ -3,7 +3,7 @@
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select, update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.ports.pr_review_repository import PRReviewRepository
@@ -12,6 +12,7 @@ from app.domain.entities.pull_request_review import PullRequestReview
 from app.domain.exceptions import ConflictError, NotFoundError
 from app.infrastructure.db.models.pr_review_finding import PRReviewFindingModel
 from app.infrastructure.db.models.pull_request_review import PullRequestReviewModel
+from app.infrastructure.db.repositories._pagination import fetch_page_with_total
 
 
 def _review_to_entity(model: PullRequestReviewModel) -> PullRequestReview:
@@ -132,27 +133,27 @@ class SqlAlchemyPRReviewRepository(PRReviewRepository):
         page: int = 1,
         page_size: int = 20,
     ) -> tuple[list[PullRequestReview], int]:
-        count_stmt = select(func.count(PullRequestReviewModel.id)).where(
+        conditions = [
             PullRequestReviewModel.org_id == org_id,
             PullRequestReviewModel.repo_id == repo_id,
             PullRequestReviewModel.pr_number == pr_number,
-        )
-        total = (await self._session.execute(count_stmt)).scalar_one()
-
+        ]
         offset = max(0, (page - 1) * page_size)
         stmt = (
             select(PullRequestReviewModel)
-            .where(
-                PullRequestReviewModel.org_id == org_id,
-                PullRequestReviewModel.repo_id == repo_id,
-                PullRequestReviewModel.pr_number == pr_number,
-            )
+            .where(*conditions)
             .order_by(PullRequestReviewModel.created_at.desc())
             .offset(offset)
             .limit(page_size)
         )
-        models = (await self._session.execute(stmt)).scalars().all()
-        return [_review_to_entity(m) for m in models], total
+        rows, total = await fetch_page_with_total(
+            self._session,
+            stmt,
+            count_column=PullRequestReviewModel.id,
+            conditions=conditions,
+            offset=offset,
+        )
+        return [_review_to_entity(row[0]) for row in rows], total
 
     async def update_status(
         self,
@@ -225,15 +226,11 @@ class SqlAlchemyPRReviewRepository(PRReviewRepository):
         page: int = 1,
         page_size: int = 50,
     ) -> tuple[list[PRReviewFinding], int]:
-        count_stmt = select(func.count(PRReviewFindingModel.id)).where(
-            PRReviewFindingModel.review_id == review_id
-        )
-        total = (await self._session.execute(count_stmt)).scalar_one()
-
+        conditions = [PRReviewFindingModel.review_id == review_id]
         offset = max(0, (page - 1) * page_size)
         stmt = (
             select(PRReviewFindingModel)
-            .where(PRReviewFindingModel.review_id == review_id)
+            .where(*conditions)
             .order_by(
                 PRReviewFindingModel.file_path.asc(),
                 PRReviewFindingModel.line_number.asc(),
@@ -241,8 +238,14 @@ class SqlAlchemyPRReviewRepository(PRReviewRepository):
             .offset(offset)
             .limit(page_size)
         )
-        models = (await self._session.execute(stmt)).scalars().all()
-        return [_finding_to_entity(m) for m in models], total
+        rows, total = await fetch_page_with_total(
+            self._session,
+            stmt,
+            count_column=PRReviewFindingModel.id,
+            conditions=conditions,
+            offset=offset,
+        )
+        return [_finding_to_entity(row[0]) for row in rows], total
 
     async def update_finding_github_id(
         self,

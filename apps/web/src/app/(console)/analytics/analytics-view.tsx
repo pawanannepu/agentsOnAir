@@ -37,7 +37,7 @@ import {
 import { useBreadcrumbs } from "@/components/layout/breadcrumb-context";
 import {
   agentFetchJson,
-  resolveClientAuthToken,
+  peekAgentCache,
   severityToneClass,
   type AnalyticsOverviewDto,
 } from "@/lib/review-api";
@@ -93,6 +93,16 @@ function formatCents(cents: number): string {
   return `$${(cents / 100).toFixed(2)}`;
 }
 
+const ANALYTICS_REPOS_PATH = "/api/v1/repositories?limit=100";
+
+function analyticsPath(days: number, repoId: string): string {
+  const query = new URLSearchParams({ days: String(days) });
+  if (repoId !== "all") {
+    query.set("repo_id", repoId);
+  }
+  return `/api/v1/analytics/overview?${query.toString()}`;
+}
+
 export function AnalyticsView({
   canLoadFromApi = false,
   getToken,
@@ -101,9 +111,25 @@ export function AnalyticsView({
 
   const [days, setDays] = React.useState<7 | 30 | 90>(30);
   const [repoId, setRepoId] = React.useState<string>("all");
-  const [repos, setRepos] = React.useState<RepoOption[]>([]);
-  const [data, setData] = React.useState<AnalyticsOverviewDto>(MOCK_ANALYTICS);
-  const [isLoading, setIsLoading] = React.useState(canLoadFromApi);
+  // Paint the last known figures instantly on revisit; the effects below
+  // always refetch real data and swap it in.
+  const [cachedOverview] = React.useState(() =>
+    canLoadFromApi
+      ? peekAgentCache<AnalyticsOverviewDto>(analyticsPath(30, "all"))
+      : undefined
+  );
+  const [repos, setRepos] = React.useState<RepoOption[]>(
+    () =>
+      (canLoadFromApi
+        ? peekAgentCache<{ items?: RepoOption[] }>(ANALYTICS_REPOS_PATH)?.items
+        : undefined) ?? []
+  );
+  const [data, setData] = React.useState<AnalyticsOverviewDto>(
+    cachedOverview ?? MOCK_ANALYTICS
+  );
+  const [isLoading, setIsLoading] = React.useState(
+    canLoadFromApi && !cachedOverview
+  );
   const [errorMsg, setErrorMsg] = React.useState<string | null>(null);
   const [reloadNonce, setReloadNonce] = React.useState(0);
 
@@ -112,10 +138,9 @@ export function AnalyticsView({
     let active = true;
     const loadRepos = async () => {
       try {
-        const token = await resolveClientAuthToken(getToken);
         const res = await agentFetchJson<{ items?: RepoOption[] }>(
-          "/api/v1/repositories?limit=100",
-          { token }
+          ANALYTICS_REPOS_PATH,
+          { getToken }
         );
         if (res.ok && active) {
           setRepos(res.data.items ?? []);
@@ -134,18 +159,21 @@ export function AnalyticsView({
     if (!canLoadFromApi) return;
     let active = true;
     const loadOverview = async () => {
-      setIsLoading(true);
+      const path = analyticsPath(days, repoId);
+      // Show figures already seen for this window and repository at once,
+      // and keep the skeleton only for a first-time view.
+      const cached = peekAgentCache<AnalyticsOverviewDto>(path);
+      if (cached) {
+        setData(cached);
+        setIsLoading(false);
+      } else {
+        setIsLoading(true);
+      }
       setErrorMsg(null);
       try {
-        const token = await resolveClientAuthToken(getToken);
-        const query = new URLSearchParams({ days: String(days) });
-        if (repoId !== "all") {
-          query.set("repo_id", repoId);
-        }
-        const res = await agentFetchJson<AnalyticsOverviewDto>(
-          `/api/v1/analytics/overview?${query.toString()}`,
-          { token }
-        );
+        const res = await agentFetchJson<AnalyticsOverviewDto>(path, {
+          getToken,
+        });
         if (!active) return;
         if (res.ok) {
           setData(res.data);
@@ -203,7 +231,7 @@ export function AnalyticsView({
   return (
     <div className="space-y-6">
       {/* Header & Controls */}
-      <div className="flex flex-col justify-between gap-5 border-b border-dashed border-[oklch(95%_0.01_80/0.14)] pb-7 md:flex-row md:items-end">
+      <div className="flex flex-col justify-between gap-5 border-b border-dashed border-[oklch(95%_0.01_80/0.14)] pb-7 sm:items-start lg:flex-row lg:items-end">
         <div>
           <h1 className="font-display text-[2.4rem] text-bone lg:text-[3.1rem]">
             Quality & Turnaround Analytics
@@ -270,7 +298,7 @@ export function AnalyticsView({
       </div>
 
       {isLoading && (
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
           {[1, 2, 3, 4].map((n) => (
             <div
               key={n}
@@ -302,7 +330,7 @@ export function AnalyticsView({
       {!isLoading && !errorMsg && (
         <>
           {/* KPI Cards */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <Card>
               <CardHeader className="pb-2">
                 <CardDescription className="text-xs flex items-center justify-between">
@@ -535,7 +563,7 @@ export function AnalyticsView({
           </div>
 
           {/* Severity & Category Breakdown + Top Rules */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
             <Card>
               <CardHeader className="pb-2">
                 <CardTitle className="text-sm">Findings by Severity</CardTitle>

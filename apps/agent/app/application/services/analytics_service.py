@@ -1,13 +1,15 @@
 """PostgreSQL analytics aggregation service for reviews, tasks, rules, and AI costs."""
 
+import asyncio
 import json
 import logging
 import os
 import uuid
+from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import Select, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import settings
@@ -81,8 +83,30 @@ def _to_utc_date(val: Any) -> date | None:
 class AnalyticsService:
     """Computes organization-scoped turnaround, quality, rule, and cost analytics."""
 
-    def __init__(self, session: AsyncSession) -> None:
+    def __init__(
+        self,
+        session: AsyncSession,
+        *,
+        parallel_session_factory: Callable[[], AsyncSession] | None = None,
+    ) -> None:
+        """`parallel_session_factory`, when given, opens one read-only session
+        per aggregate so they run concurrently on separate pooled connections;
+        without it every aggregate runs sequentially on `session`."""
         self._session = session
+        self._parallel_session_factory = parallel_session_factory
+
+    async def _fetch_all(
+        self, stmts: Sequence[Select[*tuple[Any, ...]]]
+    ) -> list[list[Any]]:
+        factory = self._parallel_session_factory
+        if factory is None:
+            return [list((await self._session.execute(s)).all()) for s in stmts]
+
+        async def run(stmt: Select[*tuple[Any, ...]]) -> list[Any]:
+            async with factory() as session:
+                return list((await session.execute(stmt)).all())
+
+        return list(await asyncio.gather(*(run(s) for s in stmts)))
 
     async def get_overview(
         self,
@@ -128,7 +152,6 @@ class AnalyticsService:
                 PullRequestReviewModel.execution_duration_ms
             ),
         ).where(*pr_filters)
-        pr_count, pr_p50, pr_p95 = (await self._session.execute(pr_stats_stmt)).one()
 
         # 2. Autonomous task active turnaround p50 / p95
         task_duration_ms = (
@@ -161,9 +184,6 @@ class AnalyticsService:
             .join(TaskModel, TaskRunModel.task_id == TaskModel.id)
             .where(*task_filters)
         )
-        task_count, task_p50, task_p95 = (
-            await self._session.execute(task_stats_stmt)
-        ).one()
 
         # 3. Findings by severity, category, and acceptance rate
         finding_filters = [
@@ -191,38 +211,6 @@ class AnalyticsService:
                 PRReviewFindingModel.category,
                 PRReviewFindingModel.feedback_state,
             )
-        )
-        finding_rows = (await self._session.execute(findings_agg_stmt)).all()
-
-        by_severity: dict[str, int] = {
-            "critical": 0,
-            "major": 0,
-            "minor": 0,
-            "info": 0,
-        }
-        by_category: dict[str, int] = {
-            "security": 0,
-            "bug": 0,
-            "performance": 0,
-            "architecture": 0,
-            "style": 0,
-        }
-        accepted_count = 0
-        dismissed_count = 0
-        total_findings = 0
-        for sev, cat, fb_state, cnt in finding_rows:
-            cnt_int = int(cnt)
-            total_findings += cnt_int
-            by_severity[sev] = by_severity.get(sev, 0) + cnt_int
-            by_category[cat] = by_category.get(cat, 0) + cnt_int
-            if fb_state == "accepted":
-                accepted_count += cnt_int
-            elif fb_state == "dismissed":
-                dismissed_count += cnt_int
-
-        feedback_total = accepted_count + dismissed_count
-        acceptance_rate: float | None = (
-            round(accepted_count / feedback_total, 4) if feedback_total > 0 else None
         )
 
         # 4. Top triggered and dismissed non-deleted rules
@@ -282,20 +270,6 @@ class AnalyticsService:
             )
             .limit(10)
         )
-        top_rule_rows = (await self._session.execute(top_rules_stmt)).all()
-        top_rules = [
-            {
-                "rule_id": str(r_id),
-                "title": r_title,
-                "severity": r_sev,
-                "category": r_cat,
-                "triggered_count": int(trig or 0),
-                "accepted_count": int(acc or 0),
-                "dismissed_count": int(dis or 0),
-            }
-            for r_id, r_title, r_sev, r_cat, trig, acc, dis in top_rule_rows
-        ]
-
         # 5. Daily AI cost series (UTC)
         usage_day_expr = func.date(func.timezone("UTC", UsageEventModel.created_at))
         usage_filters = [
@@ -325,7 +299,6 @@ class AnalyticsService:
             .where(*usage_filters)
             .group_by(usage_day_expr, UsageEventModel.operation_type)
         )
-        usage_rows = (await self._session.execute(usage_daily_stmt)).all()
 
         # 6. Daily PR review p50 turnaround (UTC)
         pr_day_expr = func.date(func.timezone("UTC", PullRequestReviewModel.created_at))
@@ -339,7 +312,6 @@ class AnalyticsService:
             .where(*pr_filters)
             .group_by(pr_day_expr)
         )
-        pr_daily_rows = (await self._session.execute(pr_daily_stmt)).all()
 
         # 7. Daily autonomous task p50 turnaround (UTC)
         task_day_expr = func.date(func.timezone("UTC", TaskRunModel.completed_at))
@@ -353,7 +325,74 @@ class AnalyticsService:
             .where(*task_filters)
             .group_by(task_day_expr)
         )
-        task_daily_rows = (await self._session.execute(task_daily_stmt)).all()
+
+        # All seven aggregates are independent reads: run them together so a
+        # remote database costs one round trip instead of seven.
+        (
+            pr_stat_rows,
+            task_stat_rows,
+            finding_rows,
+            top_rule_rows,
+            usage_rows,
+            pr_daily_rows,
+            task_daily_rows,
+        ) = await self._fetch_all(
+            [
+                pr_stats_stmt,
+                task_stats_stmt,
+                findings_agg_stmt,
+                top_rules_stmt,
+                usage_daily_stmt,
+                pr_daily_stmt,
+                task_daily_stmt,
+            ]
+        )
+        pr_count, pr_p50, pr_p95 = pr_stat_rows[0]
+        task_count, task_p50, task_p95 = task_stat_rows[0]
+
+        by_severity: dict[str, int] = {
+            "critical": 0,
+            "major": 0,
+            "minor": 0,
+            "info": 0,
+        }
+        by_category: dict[str, int] = {
+            "security": 0,
+            "bug": 0,
+            "performance": 0,
+            "architecture": 0,
+            "style": 0,
+        }
+        accepted_count = 0
+        dismissed_count = 0
+        total_findings = 0
+        for sev, cat, fb_state, cnt in finding_rows:
+            cnt_int = int(cnt)
+            total_findings += cnt_int
+            by_severity[sev] = by_severity.get(sev, 0) + cnt_int
+            by_category[cat] = by_category.get(cat, 0) + cnt_int
+            if fb_state == "accepted":
+                accepted_count += cnt_int
+            elif fb_state == "dismissed":
+                dismissed_count += cnt_int
+
+        feedback_total = accepted_count + dismissed_count
+        acceptance_rate: float | None = (
+            round(accepted_count / feedback_total, 4) if feedback_total > 0 else None
+        )
+
+        top_rules = [
+            {
+                "rule_id": str(r_id),
+                "title": r_title,
+                "severity": r_sev,
+                "category": r_cat,
+                "triggered_count": int(trig or 0),
+                "accepted_count": int(acc or 0),
+                "dismissed_count": int(dis or 0),
+            }
+            for r_id, r_title, r_sev, r_cat, trig, acc, dis in top_rule_rows
+        ]
 
         # Zero-fill UTC daily series
         daily_map: dict[date, dict[str, Any]] = {}

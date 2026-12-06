@@ -29,6 +29,7 @@ from app.domain.exceptions import (
 from app.infrastructure.db.models.pr_review_finding import PRReviewFindingModel
 from app.infrastructure.db.models.pull_request_review import PullRequestReviewModel
 from app.infrastructure.db.models.repository import RepositoryModel
+from app.infrastructure.db.repositories._pagination import fetch_page_with_total
 from app.infrastructure.db.repositories.credential_repository import (
     SqlAlchemyCredentialRepository,
 )
@@ -312,43 +313,37 @@ async def list_organization_reviews(
     if repo_id is not None:
         filters.append(PullRequestReviewModel.repo_id == repo_id)
 
-    total = int(
-        (
-            await db.execute(
-                select(func.count(PullRequestReviewModel.id)).where(*filters)
-            )
-        ).scalar_one()
-    )
-
-    findings_count_sub = (
-        select(
-            PRReviewFindingModel.review_id.label("review_id"),
-            func.count(PRReviewFindingModel.id).label("cnt"),
-        )
-        .group_by(PRReviewFindingModel.review_id)
-        .subquery()
+    # Count findings only for the reviews on this page (indexed on review_id)
+    # instead of grouping every finding in the table.
+    findings_count = (
+        select(func.count(PRReviewFindingModel.id))
+        .where(PRReviewFindingModel.review_id == PullRequestReviewModel.id)
+        .correlate(PullRequestReviewModel)
+        .scalar_subquery()
     )
 
     stmt = (
         select(
             PullRequestReviewModel,
             RepositoryModel.full_name,
-            func.coalesce(findings_count_sub.c.cnt, 0),
+            findings_count,
         )
         .join(
             RepositoryModel,
             PullRequestReviewModel.repo_id == RepositoryModel.id,
-        )
-        .outerjoin(
-            findings_count_sub,
-            PullRequestReviewModel.id == findings_count_sub.c.review_id,
         )
         .where(*filters)
         .order_by(PullRequestReviewModel.created_at.desc())
         .offset(offset)
         .limit(limit)
     )
-    rows = (await db.execute(stmt)).all()
+    rows, total = await fetch_page_with_total(
+        db,
+        stmt,
+        count_column=PullRequestReviewModel.id,
+        conditions=filters,
+        offset=offset,
+    )
 
     items = [
         PRReviewSummaryResponse(
@@ -372,7 +367,7 @@ async def list_organization_reviews(
             findings_count=int(f_cnt or 0),
             created_at=r.created_at.isoformat() if r.created_at else None,
         )
-        for r, repo_full_name, f_cnt in rows
+        for r, repo_full_name, f_cnt, _total in rows
     ]
     return {
         "items": items,

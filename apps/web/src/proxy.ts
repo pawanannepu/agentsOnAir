@@ -8,6 +8,9 @@ import {
   verifyAccessToken,
 } from "@/lib/auth";
 
+/** Internal route of the public landing page, rewritten from "/". */
+const LANDING_PATH = "/landing";
+
 function isPublicAuthPage(pathname: string): boolean {
   return (
     pathname === "/sign-in" ||
@@ -88,6 +91,22 @@ export default async function proxy(req: NextRequest) {
 
   if (isPublicRoute(pathname)) {
     return NextResponse.next();
+  }
+
+  // The landing page lives at an internal path and is only ever served at "/".
+  if (pathname === LANDING_PATH || pathname.startsWith(`${LANDING_PATH}/`)) {
+    const home = req.nextUrl.clone();
+    home.pathname = "/";
+    home.search = "";
+    return NextResponse.redirect(home, { status: 307 });
+  }
+
+  // Signed-out visitors at "/" see the public landing page; the URL stays "/".
+  // A visitor holding a refresh cookie is still bounced through refresh below.
+  if (pathname === "/" && !claims && !refreshCookie) {
+    const landing = req.nextUrl.clone();
+    landing.pathname = LANDING_PATH;
+    return NextResponse.rewrite(landing);
   }
 
   const target = `${pathname}${search}`;

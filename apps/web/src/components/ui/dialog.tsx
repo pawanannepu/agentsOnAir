@@ -35,7 +35,7 @@ export function DialogContent({
       <DialogOverlay />
       <DialogPrimitive.Content
         className={cn(
-          "aoa-dialog-animate fixed left-[50%] top-[50%] z-50 grid w-full max-w-lg translate-x-[-50%] translate-y-[-50%] gap-4 border border-border bg-popover p-6 shadow-[0_30px_80px_-20px_oklch(0%_0_0/0.85),inset_0_1px_0_oklch(100%_0_0/0.05)] rounded-xl",
+          "aoa-dialog-animate fixed left-[50%] top-[50%] z-50 grid max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-lg translate-x-[-50%] translate-y-[-50%] gap-4 overflow-y-auto overscroll-contain border border-border bg-popover p-5 sm:p-6 shadow-[0_30px_80px_-20px_oklch(0%_0_0/0.85),inset_0_1px_0_oklch(100%_0_0/0.05)] rounded-xl",
           className
         )}
         {...props}

@@ -85,6 +85,9 @@
   }
   html {
     color-scheme: dark;
+    @media (prefers-reduced-motion: no-preference) {
+      scroll-behavior: smooth;
+    }
   }
   body {
     background-color: var(--color-background);
@@ -322,6 +325,29 @@
   @media (prefers-reduced-motion: no-preference) {
     animation: aoa-wave 2.8s ease-out infinite;
     animation-delay: var(--d, 0ms);
+  }
+}
+
+/* A signal pulse travelling along a horizontal track */
+@keyframes aoa-travel {
+  0% {
+    left: 0;
+    opacity: 0;
+  }
+  10%,
+  90% {
+    opacity: 1;
+  }
+  100% {
+    left: 100%;
+    opacity: 0;
+  }
+}
+
+.aoa-travel {
+  left: 0;
+  @media (prefers-reduced-motion: no-preference) {
+    animation: aoa-travel 3.2s cubic-bezier(0.45, 0, 0.55, 1) infinite;
   }
 }
 

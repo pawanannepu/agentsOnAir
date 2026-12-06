@@ -2,12 +2,13 @@
 
 import uuid
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.ports.audit_log_repository import AuditLogRepository
 from app.domain.entities.audit_log import AuditLog
 from app.infrastructure.db.models.audit_log import AuditLogModel
+from app.infrastructure.db.repositories._pagination import fetch_page_with_total
 
 
 def _to_entity(model: AuditLogModel) -> AuditLog:
@@ -66,23 +67,23 @@ class SqlAlchemyAuditLogRepository(AuditLogRepository):
         page_size: int = 20,
         target_type: str | None = None,
     ) -> tuple[list[AuditLog], int]:
-        count_stmt = select(func.count(AuditLogModel.id)).where(
-            AuditLogModel.org_id == org_id
-        )
+        conditions = [AuditLogModel.org_id == org_id]
         if target_type:
-            count_stmt = count_stmt.where(AuditLogModel.target_type == target_type)
-        total = (await self._session.execute(count_stmt)).scalar_one()
+            conditions.append(AuditLogModel.target_type == target_type)
 
         offset = max(0, (page - 1) * page_size)
         list_stmt = (
             select(AuditLogModel)
-            .where(AuditLogModel.org_id == org_id)
+            .where(*conditions)
             .order_by(AuditLogModel.created_at.desc())
             .offset(offset)
             .limit(page_size)
         )
-        if target_type:
-            list_stmt = list_stmt.where(AuditLogModel.target_type == target_type)
-
-        models = (await self._session.execute(list_stmt)).scalars().all()
-        return [_to_entity(m) for m in models], total
+        rows, total = await fetch_page_with_total(
+            self._session,
+            list_stmt,
+            count_column=AuditLogModel.id,
+            conditions=conditions,
+            offset=offset,
+        )
+        return [_to_entity(row[0]) for row in rows], total

@@ -40,7 +40,7 @@ import { useBreadcrumbs } from "@/components/layout/breadcrumb-context";
 import { toast } from "@/components/ui/sonner";
 import {
   agentFetchJson,
-  resolveClientAuthToken,
+  peekAgentCache,
   severityToneClass,
   type FindingFeedbackResponseDto,
   type PRReviewDetailDto,
@@ -54,9 +54,56 @@ export interface ReviewsViewProps {
   getToken?: () => Promise<string | null>;
 }
 
+/** Review statuses that mean the reviewer is still working. */
+const ACTIVE_REVIEW_STATUSES = new Set([
+  "pending",
+  "analyzing",
+  "reviewing",
+  "posting",
+]);
+
+/** "changes_requested" -> "Changes requested". */
+function humanizeStatus(value: string): string {
+  const text = value.replace(/_/g, " ");
+  return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+/** 4200 -> "4.2s", 95000 -> "1m 35s", 850 -> "850ms". */
+function formatDuration(ms: number): string {
+  if (ms < 1000) return `${ms}ms`;
+  const seconds = ms / 1000;
+  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+  const m = Math.floor(seconds / 60);
+  const s = Math.round(seconds % 60);
+  return `${m}m ${s}s`;
+}
+
 interface RepoOption {
   id: string;
   full_name: string;
+}
+
+const REVIEWS_PAGE_SIZE = 20;
+const REVIEW_REPOS_PATH = "/api/v1/repositories?limit=100";
+
+interface ReviewListResponse {
+  items: PRReviewSummaryDto[];
+  total: number;
+}
+
+function reviewsPath(repoFilter: string, offset: number): string {
+  const params = new URLSearchParams({
+    limit: String(REVIEWS_PAGE_SIZE),
+    offset: String(offset),
+  });
+  if (repoFilter !== "all") {
+    params.set("repo_id", repoFilter);
+  }
+  return `/api/v1/reviews?${params.toString()}`;
+}
+
+function reviewDetailPath(reviewId: string): string {
+  return `/api/v1/reviews/${reviewId}`;
 }
 
 export function ReviewsView({
@@ -65,20 +112,53 @@ export function ReviewsView({
 }: ReviewsViewProps) {
   useBreadcrumbs([{ label: "Reviews" }]);
 
-  const [repos, setRepos] = React.useState<RepoOption[]>([]);
+  // Paint the last known reviews (and the first review's findings) instantly
+  // on revisit; the effects below always refetch real data and swap it in.
+  const [cached] = React.useState(() => {
+    if (!canLoadFromApi) return undefined;
+    const list = peekAgentCache<ReviewListResponse>(reviewsPath("all", 0));
+    if (!list) return undefined;
+    const firstId = list.items?.[0]?.id ?? null;
+    return {
+      list,
+      firstId,
+      repos:
+        peekAgentCache<{ items?: RepoOption[] }>(REVIEW_REPOS_PATH)?.items ??
+        [],
+      detail: firstId
+        ? (peekAgentCache<PRReviewDetailDto>(reviewDetailPath(firstId)) ?? null)
+        : null,
+    };
+  });
+  const [repos, setRepos] = React.useState<RepoOption[]>(cached?.repos ?? []);
   const [repoFilter, setRepoFilter] = React.useState<string>("all");
-  const [reviews, setReviews] = React.useState<PRReviewSummaryDto[]>([]);
-  const [totalReviews, setTotalReviews] = React.useState(0);
+  const [reviews, setReviews] = React.useState<PRReviewSummaryDto[]>(
+    cached?.list.items ?? []
+  );
+  const [totalReviews, setTotalReviews] = React.useState(
+    cached?.list.total ?? 0
+  );
   const [offset, setOffset] = React.useState(0);
-  const limit = 20;
+  const limit = REVIEWS_PAGE_SIZE;
 
-  const [isLoadingList, setIsLoadingList] = React.useState(canLoadFromApi);
+  const [isLoadingList, setIsLoadingList] = React.useState(
+    canLoadFromApi && !cached
+  );
+  const [isRefreshing, setIsRefreshing] = React.useState(false);
   const [listError, setListError] = React.useState<string | null>(null);
   const [selectedReviewId, setSelectedReviewId] = React.useState<string | null>(
-    null
+    cached?.firstId ?? null
   );
-  const [detail, setDetail] = React.useState<PRReviewDetailDto | null>(null);
+  const [detail, setDetail] = React.useState<PRReviewDetailDto | null>(
+    cached?.detail ?? null
+  );
   const [isLoadingDetail, setIsLoadingDetail] = React.useState(false);
+  const [detailError, setDetailError] = React.useState<string | null>(null);
+  const detailPanelRef = React.useRef<HTMLDivElement>(null);
+  // A list key changes when the filter or page changes; a nonce-only change
+  // (manual refresh or polling) reloads quietly without the skeleton.
+  const listKey = `${repoFilter}:${offset}`;
+  const loadedListKeyRef = React.useRef<string | null>(cached ? "all:0" : null);
 
   const [dismissingFindingId, setDismissingFindingId] = React.useState<
     string | null
@@ -101,10 +181,9 @@ export function ReviewsView({
     let active = true;
     const loadRepos = async () => {
       try {
-        const token = await resolveClientAuthToken(getToken);
         const res = await agentFetchJson<{ items?: RepoOption[] }>(
-          "/api/v1/repositories?limit=100",
-          { token }
+          REVIEW_REPOS_PATH,
+          { getToken }
         );
         if (res.ok && active) {
           const loaded = res.data.items ?? [];
@@ -123,76 +202,114 @@ export function ReviewsView({
     };
   }, [canLoadFromApi, getToken]);
 
+  const applyList = (data: ReviewListResponse) => {
+    const items = data.items ?? [];
+    setReviews(items);
+    setTotalReviews(data.total ?? 0);
+    // Keep the current selection while it is still listed.
+    setSelectedReviewId((prev) =>
+      prev && items.some((r) => r.id === prev) ? prev : (items[0]?.id ?? null)
+    );
+    if (items.length === 0) {
+      setDetail(null);
+      setDetailError(null);
+    }
+  };
+
   React.useEffect(() => {
     if (!canLoadFromApi) return;
     let active = true;
+    const path = reviewsPath(repoFilter, offset);
+    let quiet = loadedListKeyRef.current === listKey;
     const loadReviews = async () => {
-      setIsLoadingList(true);
-      setListError(null);
-      try {
-        const token = await resolveClientAuthToken(getToken);
-        const params = new URLSearchParams({
-          limit: String(limit),
-          offset: String(offset),
-        });
-        if (repoFilter !== "all") {
-          params.set("repo_id", repoFilter);
+      if (!quiet) {
+        // A page or filter seen before shows at once while it refreshes.
+        const seen = peekAgentCache<ReviewListResponse>(path);
+        if (seen) {
+          applyList(seen);
+          loadedListKeyRef.current = listKey;
+          quiet = true;
         }
-        const res = await agentFetchJson<{
-          items: PRReviewSummaryDto[];
-          total: number;
-        }>(`/api/v1/reviews?${params.toString()}`, { token });
+      }
+      if (quiet) {
+        setIsRefreshing(true);
+      } else {
+        setIsLoadingList(true);
+        setListError(null);
+      }
+      try {
+        const res = await agentFetchJson<ReviewListResponse>(path, {
+          getToken,
+        });
         if (!active) return;
         if (res.ok) {
-          setReviews(res.data.items ?? []);
-          setTotalReviews(res.data.total ?? 0);
-          if (
-            res.data.items.length > 0 &&
-            (!selectedReviewId ||
-              !res.data.items.some((r) => r.id === selectedReviewId))
-          ) {
-            setSelectedReviewId(res.data.items[0].id);
-          } else if (res.data.items.length === 0) {
-            setSelectedReviewId(null);
-            setDetail(null);
-          }
-        } else {
+          loadedListKeyRef.current = listKey;
+          setListError(null);
+          applyList(res.data);
+        } else if (!quiet) {
           setListError(res.message);
+        } else {
+          toast.error(res.message);
         }
       } catch {
-        if (active) {
+        if (!active) return;
+        if (quiet) {
+          toast.error("Unable to reach agent engine to refresh reviews.");
+        } else {
           setListError("Unable to reach agent engine to load reviews.");
         }
       } finally {
-        if (active) setIsLoadingList(false);
+        if (active) {
+          setIsLoadingList(false);
+          setIsRefreshing(false);
+        }
       }
     };
     void loadReviews();
     return () => {
       active = false;
     };
-  }, [
-    canLoadFromApi,
-    repoFilter,
-    offset,
-    reloadNonce,
-    selectedReviewId,
-    getToken,
-  ]);
+    // listKey is derived from repoFilter and offset.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canLoadFromApi, repoFilter, offset, reloadNonce, getToken]);
+
+  const [detailNonce, setDetailNonce] = React.useState(0);
 
   React.useEffect(() => {
     if (!canLoadFromApi || !selectedReviewId) return;
     let active = true;
     const loadDetail = async () => {
-      setIsLoadingDetail(true);
+      // Only show the spinner when switching reviews; refreshes of the same
+      // review keep the findings (and any open dismiss form) on screen.
+      const path = reviewDetailPath(selectedReviewId);
+      let switching = detail?.id !== selectedReviewId;
+      if (switching) {
+        // A review opened before shows at once while it refreshes.
+        const seen = peekAgentCache<PRReviewDetailDto>(path);
+        if (seen) {
+          setDetail(seen);
+          setDetailError(null);
+          switching = false;
+        } else {
+          setIsLoadingDetail(true);
+        }
+      }
       try {
-        const token = await resolveClientAuthToken(getToken);
-        const res = await agentFetchJson<PRReviewDetailDto>(
-          `/api/v1/reviews/${selectedReviewId}`,
-          { token }
-        );
-        if (active && res.ok) {
+        const res = await agentFetchJson<PRReviewDetailDto>(path, {
+          getToken,
+        });
+        if (!active) return;
+        if (res.ok) {
           setDetail(res.data);
+          setDetailError(null);
+        } else if (switching) {
+          setDetail(null);
+          setDetailError(res.message);
+        }
+      } catch {
+        if (active && switching) {
+          setDetail(null);
+          setDetailError("Unable to reach agent engine to load this review.");
         }
       } finally {
         if (active) setIsLoadingDetail(false);
@@ -202,17 +319,33 @@ export function ReviewsView({
     return () => {
       active = false;
     };
-  }, [canLoadFromApi, selectedReviewId, reloadNonce, getToken]);
+    // `detail` is read only to decide between a switch and a refresh.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [canLoadFromApi, selectedReviewId, reloadNonce, detailNonce, getToken]);
+
+  const selectReview = (id: string) => {
+    if (id === selectedReviewId) return;
+    setSelectedReviewId(id);
+    setDetailError(null);
+    setDismissingFindingId(null);
+    // On stacked (phone/tablet) layouts, bring the findings into view.
+    if (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(max-width: 1023px)").matches
+    ) {
+      requestAnimationFrame(() =>
+        detailPanelRef.current?.scrollIntoView({
+          behavior: "smooth",
+          block: "start",
+        })
+      );
+    }
+  };
 
   const hasActiveReview = React.useMemo(() => {
-    const activeStatuses = new Set([
-      "pending",
-      "analyzing",
-      "reviewing",
-      "posting",
-    ]);
-    if (detail && activeStatuses.has(detail.status)) return true;
-    return reviews.some((r) => activeStatuses.has(r.status));
+    if (detail && ACTIVE_REVIEW_STATUSES.has(detail.status)) return true;
+    return reviews.some((r) => ACTIVE_REVIEW_STATUSES.has(r.status));
   }, [detail, reviews]);
 
   React.useEffect(() => {
@@ -248,14 +381,13 @@ export function ReviewsView({
     setIsTriggering(true);
     setTriggerError(null);
     try {
-      const token = await resolveClientAuthToken(getToken);
       const res = await agentFetchJson<{
         id: string;
         status: string;
         pr_number: number;
       }>(`/api/v1/repos/${triggerRepoId}/pulls/${prNum}/reviews`, {
         method: "POST",
-        token,
+        getToken,
         body: {},
       });
       if (!res.ok) {
@@ -264,6 +396,12 @@ export function ReviewsView({
       }
       toast.success(`PR review started for #${prNum}.`);
       setTriggerOpen(false);
+      // Newest reviews are listed first; show the page and repo it lands in.
+      if (repoFilter !== "all" && repoFilter !== triggerRepoId) {
+        setRepoFilter("all");
+      }
+      setOffset(0);
+      setDetailError(null);
       setSelectedReviewId(res.data.id);
       setReloadNonce((n) => n + 1);
     } catch {
@@ -282,12 +420,11 @@ export function ReviewsView({
     if (!canLoadFromApi) return;
     setSubmittingFindingId(finding.id);
     try {
-      const token = await resolveClientAuthToken(getToken);
       const res = await agentFetchJson<FindingFeedbackResponseDto>(
         `/api/v1/reviews/findings/${finding.id}/feedback`,
         {
           method: "POST",
-          token,
+          getToken,
           body: {
             feedback_type: feedbackType,
             reason: reason?.trim() ? reason.trim() : null,
@@ -341,7 +478,7 @@ export function ReviewsView({
 
   return (
     <div className="space-y-6">
-      <div className="flex flex-col justify-between gap-5 border-b border-dashed border-[oklch(95%_0.01_80/0.14)] pb-7 sm:flex-row sm:items-end">
+      <div className="flex flex-col justify-between gap-5 border-b border-dashed border-[oklch(95%_0.01_80/0.14)] pb-7 sm:items-start lg:flex-row lg:items-end">
         <div>
           <h1 className="font-display text-[2.4rem] text-bone lg:text-[3.1rem]">
             Pull Request Reviews
@@ -352,7 +489,7 @@ export function ReviewsView({
           </p>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2.5">
           <Select
             value={repoFilter}
             onValueChange={(val) => {
@@ -362,7 +499,7 @@ export function ReviewsView({
           >
             <SelectTrigger
               aria-label="Filter reviews by repository"
-              className="w-56 text-xs"
+              className="w-full text-xs sm:w-56"
             >
               <SelectValue placeholder="All Repositories" />
             </SelectTrigger>
@@ -381,10 +518,16 @@ export function ReviewsView({
             variant="outline"
             size="sm"
             onClick={() => setReloadNonce((n) => n + 1)}
+            disabled={isLoadingList || isRefreshing}
             className="gap-1.5 text-xs"
             aria-label="Refresh reviews"
           >
-            <RefreshCw className="h-3.5 w-3.5" />
+            <RefreshCw
+              className={cn(
+                "h-3.5 w-3.5",
+                isRefreshing && "motion-safe:animate-spin"
+              )}
+            />
             <span>Refresh</span>
           </Button>
 
@@ -393,6 +536,11 @@ export function ReviewsView({
             size="sm"
             onClick={openTriggerDialog}
             disabled={repos.length === 0}
+            title={
+              repos.length === 0
+                ? "Connect a repository first to run a PR review"
+                : undefined
+            }
             className="gap-1.5 text-xs"
           >
             <Play className="h-3.5 w-3.5" />
@@ -451,7 +599,8 @@ export function ReviewsView({
                 <button
                   key={rev.id}
                   type="button"
-                  onClick={() => setSelectedReviewId(rev.id)}
+                  onClick={() => selectReview(rev.id)}
+                  aria-pressed={selected}
                   className={cn(
                     "w-full text-left rounded-xl border p-3.5 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                     selected
@@ -473,7 +622,7 @@ export function ReviewsView({
                       }
                       className="text-[10px]"
                     >
-                      {rev.verdict ?? rev.status}
+                      {humanizeStatus(rev.verdict ?? rev.status)}
                     </Badge>
                   </div>
                   <div className="font-medium text-sm text-foreground mt-1 truncate">
@@ -482,11 +631,12 @@ export function ReviewsView({
                   <div className="flex items-center justify-between text-[11px] text-muted-foreground font-mono mt-2">
                     <span>by {rev.pr_author}</span>
                     <span>
-                      {rev.findings_count ?? 0} findings ·{" "}
+                      {rev.findings_count ?? 0}{" "}
+                      {rev.findings_count === 1 ? "finding" : "findings"} ·{" "}
                       {rev.execution_duration_ms !== null &&
                       rev.execution_duration_ms !== undefined
-                        ? `${rev.execution_duration_ms}ms`
-                        : rev.status}
+                        ? formatDuration(rev.execution_duration_ms)
+                        : humanizeStatus(rev.status)}
                     </span>
                   </div>
                 </button>
@@ -522,7 +672,7 @@ export function ReviewsView({
           </div>
 
           {/* Review Findings Detail */}
-          <div className="lg:col-span-7">
+          <div ref={detailPanelRef} className="scroll-mt-20 lg:col-span-7">
             <Card>
               {isLoadingDetail && (
                 <CardContent className="py-12 flex items-center justify-center gap-2 text-xs text-muted-foreground">
@@ -531,7 +681,28 @@ export function ReviewsView({
                 </CardContent>
               )}
 
-              {!isLoadingDetail && !detail && (
+              {!isLoadingDetail && !detail && detailError && (
+                <CardContent className="flex flex-col items-center gap-3 py-12 text-center text-xs">
+                  <div className="flex items-center gap-2 text-destructive">
+                    <AlertCircle className="h-4 w-4" />
+                    <span>Couldn&apos;t load this review. {detailError}</span>
+                  </div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    aria-label="Retry loading review"
+                    onClick={() => {
+                      setDetailError(null);
+                      setDetailNonce((n) => n + 1);
+                    }}
+                  >
+                    Retry
+                  </Button>
+                </CardContent>
+              )}
+
+              {!isLoadingDetail && !detail && !detailError && (
                 <CardContent className="py-12 text-center text-xs text-muted-foreground">
                   Select a pull request review to inspect findings.
                 </CardContent>
@@ -540,18 +711,19 @@ export function ReviewsView({
               {!isLoadingDetail && detail && (
                 <>
                   <CardHeader className="border-b border-border pb-4">
-                    <div className="flex items-center justify-between gap-2">
-                      <CardTitle className="text-base">
+                    <div className="flex items-start justify-between gap-2">
+                      <CardTitle className="min-w-0 break-words text-base">
                         PR #{detail.pr_number}: {detail.pr_title}
                       </CardTitle>
                       <Badge
                         variant="outline"
                         className="font-mono text-[11px]"
                       >
-                        {detail.findings.length} findings
+                        {detail.findings.length}{" "}
+                        {detail.findings.length === 1 ? "finding" : "findings"}
                       </Badge>
                     </div>
-                    <CardDescription className="text-xs font-mono">
+                    <CardDescription className="break-words text-xs font-mono">
                       Author: {detail.pr_author} · Model: {detail.model_name} ·
                       Tokens:{" "}
                       {detail.context_token_count.toLocaleString("en-US")}
@@ -559,6 +731,16 @@ export function ReviewsView({
                   </CardHeader>
 
                   <CardContent className="pt-4 space-y-4">
+                    {ACTIVE_REVIEW_STATUSES.has(detail.status) && (
+                      <div className="flex items-center gap-2 rounded-lg border border-signal-500/30 bg-signal-500/[0.06] p-3 text-xs text-signal-200">
+                        <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
+                        <span>
+                          Review {humanizeStatus(detail.status).toLowerCase()}…
+                          findings appear here as they are posted.
+                        </span>
+                      </div>
+                    )}
+
                     {detail.status === "failed" && detail.error_message && (
                       <div className="rounded-lg border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive font-mono">
                         Review failed: {detail.error_message}
@@ -585,7 +767,7 @@ export function ReviewsView({
                             className="rounded-lg border border-border bg-secondary/20 p-3.5 space-y-2.5"
                           >
                             <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex items-center gap-2">
+                              <div className="flex min-w-0 flex-wrap items-center gap-2">
                                 <Badge
                                   variant="outline"
                                   className={cn(
@@ -601,7 +783,7 @@ export function ReviewsView({
                                 >
                                   {finding.category}
                                 </Badge>
-                                <span className="font-mono text-xs text-muted-foreground flex items-center gap-1">
+                                <span className="flex min-w-0 items-center gap-1 break-all font-mono text-xs text-muted-foreground">
                                   <FileCode2 className="h-3.5 w-3.5" />
                                   {finding.file_path}:{finding.line_number}
                                 </span>

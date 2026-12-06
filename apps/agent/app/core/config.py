@@ -1,6 +1,6 @@
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
-from pydantic import field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -60,6 +60,18 @@ class Settings(BaseSettings):
                 parsed.fragment,
             )
         )
+
+    # Connection pool. Each new connection to a remote database costs a TLS
+    # handshake (often a second or more), so keep enough warm connections for a
+    # page's parallel requests and only re-check ones that sat idle.
+    DB_POOL_SIZE: int = Field(default=20, ge=1, le=200)
+    DB_MAX_OVERFLOW: int = Field(default=10, ge=0, le=200)
+    DB_POOL_RECYCLE_SECONDS: int = Field(default=1800, ge=60)
+    DB_IDLE_PING_AFTER_SECONDS: int = Field(default=60, ge=0)
+    DB_POOL_WARM_CONNECTIONS: int = Field(default=4, ge=0, le=50)
+
+    # Seconds a live org membership check is reused (0 disables the cache).
+    MEMBERSHIP_CACHE_TTL_SECONDS: float = Field(default=10, ge=0, le=300)
 
     # Default 32-byte key base64-encoded for development/testing
     CREDENTIALS_ENCRYPTION_KEY: str = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="

@@ -25,7 +25,7 @@ import { Mascot } from "@/components/brand/mascot";
 import { OnAirLamp } from "@/components/brand/on-air-lamp";
 import { EmptyState } from "@/components/brand/empty-state";
 import { cn } from "@/lib/utils";
-import { agentFetchJson } from "@/lib/review-api";
+import { agentFetchJson, peekAgentCache } from "@/lib/review-api";
 import {
   getTaskBadgeProps,
   mapApiTaskToItem,
@@ -62,16 +62,51 @@ const METRIC_CELL_BORDERS = [
   "border-t sm:border-l lg:border-t-0",
 ];
 
+const RECENT_TASKS_PATH = "/api/v1/tasks?limit=5";
+const REPO_COUNT_PATH = "/api/v1/repositories?limit=1";
+
+function metricsFromOverview(
+  tasksData: TaskListApiResponse,
+  reposTotal: number | undefined,
+  prev: HomeMetrics
+): HomeMetrics {
+  const counts = tasksData.counts ?? {};
+  return {
+    activeTasks:
+      (counts.in_progress ?? 0) + (counts.running ?? 0) + (counts.queued ?? 0),
+    awaitingReview:
+      (counts.awaiting_approval ?? 0) + (counts.awaiting_input ?? 0),
+    completedTasks: (counts.completed ?? 0) + (counts.succeeded ?? 0),
+    connectedRepos: reposTotal ?? prev.connectedRepos,
+  };
+}
+
 export function HomeView({
   canLoadFromApi = false,
   initialTasks = [],
   initialMetrics = DEFAULT_METRICS,
   getToken,
 }: HomeViewProps) {
-  const [recentTasks, setRecentTasks] =
-    React.useState<TaskItem[]>(initialTasks);
-  const [metrics, setMetrics] = React.useState<HomeMetrics>(initialMetrics);
-  const [isLoading, setIsLoading] = React.useState(canLoadFromApi);
+  // Paint the last known overview instantly on revisit; the effect below
+  // always refetches real data and swaps it in.
+  const [cached] = React.useState(() => {
+    if (!canLoadFromApi) return undefined;
+    const tasksData = peekAgentCache<TaskListApiResponse>(RECENT_TASKS_PATH);
+    if (!tasksData) return undefined;
+    const repos = peekAgentCache<{ total?: number }>(REPO_COUNT_PATH);
+    return {
+      tasks: (tasksData.items ?? []).map(mapApiTaskToItem),
+      metrics: metricsFromOverview(tasksData, repos?.total, initialMetrics),
+    };
+  });
+  const [recentTasks, setRecentTasks] = React.useState<TaskItem[]>(
+    cached?.tasks ?? initialTasks
+  );
+  const [metrics, setMetrics] = React.useState<HomeMetrics>(
+    cached?.metrics ?? initialMetrics
+  );
+  const [isLoading, setIsLoading] = React.useState(canLoadFromApi && !cached);
+  const hasLoadedRef = React.useRef(Boolean(cached));
 
   React.useEffect(() => {
     if (!canLoadFromApi) {
@@ -80,33 +115,27 @@ export function HomeView({
     let active = true;
 
     const loadOverview = async () => {
-      setIsLoading(true);
+      if (!hasLoadedRef.current) {
+        setIsLoading(true);
+      }
       try {
         const [tasksRes, reposRes] = await Promise.all([
-          agentFetchJson<TaskListApiResponse>("/api/v1/tasks?limit=5", {
-            getToken,
-          }),
-          agentFetchJson<{ total?: number }>("/api/v1/repositories?limit=1", {
-            getToken,
-          }),
+          agentFetchJson<TaskListApiResponse>(RECENT_TASKS_PATH, { getToken }),
+          agentFetchJson<{ total?: number }>(REPO_COUNT_PATH, { getToken }),
         ]);
         if (!active) return;
 
         if (tasksRes.ok) {
-          const counts = tasksRes.data.counts ?? {};
-          setRecentTasks((tasksRes.data.items ?? []).map(mapApiTaskToItem));
-          setMetrics((prev) => ({
-            activeTasks:
-              (counts.in_progress ?? 0) +
-              (counts.running ?? 0) +
-              (counts.queued ?? 0),
-            awaitingReview:
-              (counts.awaiting_approval ?? 0) + (counts.awaiting_input ?? 0),
-            completedTasks: (counts.completed ?? 0) + (counts.succeeded ?? 0),
-            connectedRepos: reposRes.ok
-              ? (reposRes.data.total ?? 0)
-              : prev.connectedRepos,
-          }));
+          const tasksData = tasksRes.data;
+          setRecentTasks((tasksData.items ?? []).map(mapApiTaskToItem));
+          setMetrics((prev) =>
+            metricsFromOverview(
+              tasksData,
+              reposRes.ok ? (reposRes.data.total ?? 0) : undefined,
+              prev
+            )
+          );
+          hasLoadedRef.current = true;
         } else if (reposRes.ok) {
           setMetrics((prev) => ({
             ...prev,

@@ -3,7 +3,7 @@
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.application.ports.review_rules_repository import ReviewRulesRepository
@@ -17,6 +17,7 @@ from app.infrastructure.db.models.organization import OrganizationModel
 from app.infrastructure.db.models.repository import RepositoryModel
 from app.infrastructure.db.models.review_rule import ReviewRuleModel
 from app.infrastructure.db.models.review_rule_override import ReviewRuleOverrideModel
+from app.infrastructure.db.repositories._pagination import fetch_page_with_total
 
 MAX_ACTIVE_RULES_PER_REPO = 25
 
@@ -204,27 +205,27 @@ class SqlAlchemyReviewRulesRepository(ReviewRulesRepository):
         page: int = 1,
         page_size: int = 50,
     ) -> tuple[list[ReviewRule], int]:
-        count_stmt = select(func.count(ReviewRuleModel.id)).where(
+        conditions = [
             ReviewRuleModel.org_id == org_id,
             ReviewRuleModel.repo_id.is_(None),
             ReviewRuleModel.deleted_at.is_(None),
-        )
-        total = int((await self._session.execute(count_stmt)).scalar_one())
-
+        ]
         offset = max(0, (page - 1) * page_size)
         stmt = (
             select(ReviewRuleModel)
-            .where(
-                ReviewRuleModel.org_id == org_id,
-                ReviewRuleModel.repo_id.is_(None),
-                ReviewRuleModel.deleted_at.is_(None),
-            )
+            .where(*conditions)
             .order_by(ReviewRuleModel.created_at.asc())
             .offset(offset)
             .limit(page_size)
         )
-        models = (await self._session.execute(stmt)).scalars().all()
-        return [_rule_to_entity(m) for m in models], total
+        rows, total = await fetch_page_with_total(
+            self._session,
+            stmt,
+            count_column=ReviewRuleModel.id,
+            conditions=conditions,
+            offset=offset,
+        )
+        return [_rule_to_entity(row[0]) for row in rows], total
 
     async def get_rule(self, org_id: uuid.UUID, rule_id: uuid.UUID) -> ReviewRule:
         stmt = select(ReviewRuleModel).where(

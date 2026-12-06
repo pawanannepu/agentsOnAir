@@ -7,6 +7,7 @@ from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.dependencies.membership_cache import membership_cache
 from app.core.auth import AuthUserContext, verify_access_jwt
 from app.domain.entities.organization import Organization
 from app.domain.entities.task import Task
@@ -118,18 +119,26 @@ async def resolve_caller_org_and_role(
             "Requested organization does not match authenticated token",
         )
 
+    org_id = caller.org_id
     membership_repo = SqlAlchemyOrganizationMembershipRepository(db)
-    resolved = await membership_repo.get_active_org_and_membership(
-        caller.org_id, caller.user_id
-    )
-    if not resolved:
+
+    async def load() -> tuple[Organization, str] | None:
+        resolved = await membership_repo.get_active_org_and_membership(
+            org_id, caller.user_id
+        )
+        if not resolved:
+            return None
+        org, membership = resolved
+        return org, membership.role
+
+    # Reused for a few seconds and cleared by any write (see membership_cache).
+    result = await membership_cache.get_or_load((org_id, caller.user_id), load)
+    if result is None:
         raise forbidden_error(
             "org_inactive",
             "Organization is inactive or membership has been removed",
         )
-
-    org, membership = resolved
-    return org, membership.role
+    return result
 
 
 async def resolve_caller_org(

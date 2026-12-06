@@ -3,7 +3,7 @@
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -25,6 +25,7 @@ from app.infrastructure.db.models.review_finding_feedback import (
 from app.infrastructure.db.models.review_learned_preference import (
     ReviewLearnedPreferenceModel,
 )
+from app.infrastructure.db.repositories._pagination import fetch_page_with_total
 from app.infrastructure.db.repositories.pr_review_repository import (
     _finding_to_entity,
     _review_to_entity,
@@ -297,9 +298,6 @@ class SqlAlchemyReviewFeedbackRepository(ReviewFeedbackRepository):
         if status is not None:
             filters.append(ReviewLearnedPreferenceModel.status == status)
 
-        count_stmt = select(func.count(ReviewLearnedPreferenceModel.id)).where(*filters)
-        total = int((await self._session.execute(count_stmt)).scalar_one())
-
         offset = max(0, (page - 1) * page_size)
         stmt = (
             select(ReviewLearnedPreferenceModel, ReviewFindingFeedbackModel)
@@ -313,13 +311,21 @@ class SqlAlchemyReviewFeedbackRepository(ReviewFeedbackRepository):
             .offset(offset)
             .limit(page_size)
         )
-        rows = (await self._session.execute(stmt)).all()
+        # source_feedback_id is many-to-one, so the outer join never multiplies
+        # preference rows and the window count equals the preference count.
+        rows, total = await fetch_page_with_total(
+            self._session,
+            stmt,
+            count_column=ReviewLearnedPreferenceModel.id,
+            conditions=filters,
+            offset=offset,
+        )
         items = [
             (
                 _preference_to_entity(pref),
                 _feedback_to_entity(fb) if fb is not None else None,
             )
-            for pref, fb in rows
+            for pref, fb, _total in rows
         ]
         return items, total
 

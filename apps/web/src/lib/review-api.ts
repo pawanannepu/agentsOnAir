@@ -1,4 +1,4 @@
-import { getClientAccessToken } from "@/lib/auth-client";
+import { getClientAccessToken, peekClientAccessToken } from "@/lib/auth-client";
 import {
   dispatchOrgForbiddenEvent,
   extractOrgForbiddenDetail,
@@ -191,23 +191,150 @@ export async function resolveClientAuthToken(
   return null;
 }
 
+export type AgentFetchResult<T> =
+  | { ok: true; status: number; data: T }
+  | { ok: false; status: number; message: string };
+
+interface AgentFetchOptions {
+  method?: string;
+  body?: unknown;
+  token?: string | null;
+  getToken?: () => Promise<string | null>;
+  apiBaseUrl?: string;
+}
+
+/**
+ * Browser-side response cache for agent GET requests, keyed per signed-in
+ * user and active organization. Pages read it to paint the last known data
+ * instantly on revisit while they refetch real data in the background; any
+ * write (POST, PUT, PATCH, DELETE) clears it so nothing stale outlives a change.
+ */
+const RESPONSE_CACHE_MAX_ENTRIES = 200;
+const DEFAULT_PEEK_MAX_AGE_MS = 10 * 60 * 1000;
+const responseCache = new Map<string, { data: unknown; storedAt: number }>();
+const inFlightGets = new Map<string, Promise<AgentFetchResult<unknown>>>();
+
+function decodeTokenScope(token: string | null): string | null {
+  if (!token) return null;
+  const payload = token.split(".")[1];
+  if (!payload) return null;
+  try {
+    const normalized = payload.replace(/-/g, "+").replace(/_/g, "/");
+    const claims = JSON.parse(atob(normalized)) as {
+      sub?: string;
+      org_id?: string | null;
+    };
+    if (!claims.sub) return null;
+    return `${claims.sub}:${claims.org_id ?? "none"}`;
+  } catch {
+    return null;
+  }
+}
+
+function cacheKey(scope: string, baseUrl: string, path: string): string {
+  return `${scope}|${baseUrl}${path}`;
+}
+
+function normalizedBaseUrl(apiBaseUrl?: string): string {
+  return (apiBaseUrl || getAgentApiBaseUrl()).replace(/\/+$/, "");
+}
+
+/** Drop every cached agent response (used after writes and by tests). */
+export function clearAgentResponseCache(): void {
+  responseCache.clear();
+}
+
+/**
+ * Return the last successful response for a GET `path` for the current user
+ * and organization, or undefined. Never fetches; safe to call during render.
+ */
+export function peekAgentCache<T>(
+  path: string,
+  options: { apiBaseUrl?: string; maxAgeMs?: number } = {}
+): T | undefined {
+  if (typeof window === "undefined") return undefined;
+  const scope = decodeTokenScope(peekClientAccessToken());
+  if (!scope) return undefined;
+  const entry = responseCache.get(
+    cacheKey(scope, normalizedBaseUrl(options.apiBaseUrl), path)
+  );
+  if (!entry) return undefined;
+  if (
+    Date.now() - entry.storedAt >
+    (options.maxAgeMs ?? DEFAULT_PEEK_MAX_AGE_MS)
+  ) {
+    return undefined;
+  }
+  return structuredClone(entry.data) as T;
+}
+
 export async function agentFetchJson<T>(
   path: string,
-  options: {
-    method?: string;
-    body?: unknown;
-    token?: string | null;
-    getToken?: () => Promise<string | null>;
-    apiBaseUrl?: string;
-  } = {}
-): Promise<
-  | { ok: true; status: number; data: T }
-  | { ok: false; status: number; message: string }
-> {
-  const baseUrl = (options.apiBaseUrl || getAgentApiBaseUrl()).replace(
-    /\/+$/,
-    ""
+  options: AgentFetchOptions = {}
+): Promise<AgentFetchResult<T>> {
+  const method = (options.method || "GET").toUpperCase();
+  const isRead = method === "GET" || method === "HEAD";
+  const inBrowser = typeof window !== "undefined";
+
+  if (!isRead || !inBrowser) {
+    const result = await agentFetchJsonUncached<T>(path, options);
+    if (!isRead && result.ok) {
+      clearAgentResponseCache();
+    }
+    return result;
+  }
+
+  // Resolve the token first (cached and deduplicated) so identical reads made
+  // at the same time, by several components or React's dev double effects,
+  // share one network request.
+  const initialToken =
+    options.token !== undefined
+      ? options.token
+      : await resolveClientAuthToken(options.getToken, false);
+  const scope = decodeTokenScope(initialToken);
+  const baseUrl = normalizedBaseUrl(options.apiBaseUrl);
+  const key = scope ? cacheKey(scope, baseUrl, path) : null;
+
+  if (key) {
+    const pending = inFlightGets.get(key);
+    if (pending) {
+      return (await pending) as AgentFetchResult<T>;
+    }
+  }
+
+  const request = agentFetchJsonUncached<T>(path, options, initialToken).then(
+    (result) => {
+      if (key && result.ok) {
+        if (responseCache.size >= RESPONSE_CACHE_MAX_ENTRIES) {
+          const oldest = responseCache.keys().next().value;
+          if (oldest !== undefined) responseCache.delete(oldest);
+        }
+        responseCache.delete(key);
+        responseCache.set(key, { data: result.data, storedAt: Date.now() });
+      }
+      return result;
+    }
   );
+
+  if (!key) {
+    return await request;
+  }
+  inFlightGets.set(key, request as Promise<AgentFetchResult<unknown>>);
+  try {
+    return await request;
+  } finally {
+    if (inFlightGets.get(key) === request) {
+      inFlightGets.delete(key);
+    }
+  }
+}
+
+async function agentFetchJsonUncached<T>(
+  path: string,
+  options: AgentFetchOptions,
+  resolvedToken?: string | null
+): Promise<AgentFetchResult<T>> {
+  const baseUrl = normalizedBaseUrl(options.apiBaseUrl);
   const execute = async (bearerToken: string | null) => {
     const headers: Record<string, string> = {};
     if (bearerToken) {
@@ -228,7 +355,9 @@ export async function agentFetchJson<T>(
   let tokenToUse =
     options.token !== undefined
       ? options.token
-      : await resolveClientAuthToken(options.getToken, false);
+      : resolvedToken !== undefined
+        ? resolvedToken
+        : await resolveClientAuthToken(options.getToken, false);
 
   let res = await execute(tokenToUse);
 

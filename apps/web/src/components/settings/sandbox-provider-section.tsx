@@ -118,17 +118,28 @@ export function SandboxProviderSection({
     [onProviderChange]
   );
 
+  // Bumped whenever a save or removal starts or finishes. A status load that
+  // began before a write may return pre-write data, so it is discarded.
+  const writeVersionRef = React.useRef(0);
+
   React.useEffect(() => {
     if (!canPersistToApi) return;
     let active = true;
     const loadStatuses = async () => {
+      const versionAtStart = writeVersionRef.current;
       setIsLoading(true);
       try {
         const res = await agentFetchJson<SandboxProvidersStatusResponseDto>(
           "/api/v1/organizations/sandbox-providers",
           { getToken }
         );
-        if (res.ok && res.data && Array.isArray(res.data.providers) && active) {
+        if (
+          res.ok &&
+          res.data &&
+          Array.isArray(res.data.providers) &&
+          active &&
+          writeVersionRef.current === versionAtStart
+        ) {
           applyServerStatus(res.data);
         }
       } catch {
@@ -232,6 +243,7 @@ export function SandboxProviderSection({
     }
 
     setIsSaving(true);
+    writeVersionRef.current += 1;
     try {
       const res = await agentFetchJson<SandboxProvidersStatusResponseDto>(
         `/api/v1/organizations/sandbox-providers/${target}`,
@@ -248,6 +260,7 @@ export function SandboxProviderSection({
         toast.error(msg);
         return;
       }
+      writeVersionRef.current += 1;
       applyServerStatus(res.data);
       setE2bKey("");
       setRemoteToken("");
@@ -341,6 +354,7 @@ export function SandboxProviderSection({
     }
 
     setIsRemoving(true);
+    writeVersionRef.current += 1;
     try {
       const res = await agentFetchJson<SandboxProvidersStatusResponseDto>(
         `/api/v1/organizations/sandbox-providers/${target}`,
@@ -353,6 +367,7 @@ export function SandboxProviderSection({
         toast.error(res.message || "Failed to remove sandbox credentials.");
         return;
       }
+      writeVersionRef.current += 1;
       applyServerStatus(res.data);
       toast.success(
         "Sandbox credentials removed and reverted to Local Docker."

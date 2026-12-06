@@ -174,11 +174,11 @@ export function OrganizationSwitcher({
         aria-expanded={menuOpen}
         aria-haspopup="listbox"
         aria-label={
-          activeOrg
+          activeOrg?.name
             ? `Switch organization (${activeOrg.name})`
             : "Switch organization"
         }
-        title={activeOrg ? activeOrg.name : "Local Workspace"}
+        title={activeOrg ? activeOrg.name || undefined : "Local Workspace"}
         className={cn(
           "flex items-center rounded-lg border border-border bg-stone-900/60 text-xs text-foreground transition-colors hover:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
           isCollapsed
@@ -191,11 +191,18 @@ export function OrganizationSwitcher({
             className="h-3.5 w-3.5 text-signal-400 shrink-0"
             aria-hidden="true"
           />
-          {!isCollapsed && (
-            <span className="truncate font-medium">
-              {activeOrg ? activeOrg.name : "Local Workspace"}
-            </span>
-          )}
+          {!isCollapsed &&
+            (activeOrg && !activeOrg.name ? (
+              // Name still streaming in from the server.
+              <span
+                aria-hidden="true"
+                className="h-3 w-24 animate-pulse rounded bg-stone-700/60"
+              />
+            ) : (
+              <span className="truncate font-medium">
+                {activeOrg ? activeOrg.name : "Local Workspace"}
+              </span>
+            ))}
         </span>
         {!isCollapsed && (
           <ChevronsUpDown

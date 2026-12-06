@@ -861,26 +861,31 @@ export function TaskDetailClient({
     <div className="space-y-6">
       {/* Top Navigation & Actions Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-border pb-4">
-        <div className="flex items-center gap-3">
-          <Button asChild variant="ghost" size="icon" className="h-8 w-8">
+        <div className="flex min-w-0 items-center gap-3">
+          <Button
+            asChild
+            variant="ghost"
+            size="icon"
+            className="h-8 w-8 shrink-0"
+          >
             <Link href="/tasks" aria-label="Back to tasks">
               <ArrowLeft className="h-4 w-4" />
             </Link>
           </Button>
-          <div>
-            <div className="flex items-center gap-2">
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
               {renderBadge()}
-              <span className="font-mono text-xs text-muted-foreground">
+              <span className="break-all font-mono text-xs text-muted-foreground">
                 {taskId}
               </span>
             </div>
-            <h1 className="font-wide mt-1.5 text-2xl font-bold leading-tight text-bone">
+            <h1 className="font-wide mt-1.5 break-words text-xl font-bold leading-tight text-bone sm:text-2xl">
               {taskMeta.title}
             </h1>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 flex-wrap items-center gap-2">
           {(status === "failed" || status === "cancelled") && (
             <Button
               type="button"
@@ -1366,7 +1371,7 @@ export function TaskDetailClient({
             </div>
           )}
 
-          <div className="h-[580px]">
+          <div className="h-[min(580px,70svh)] min-h-[360px]">
             <TerminalViewer
               logs={logs}
               isStreaming={isStreaming}

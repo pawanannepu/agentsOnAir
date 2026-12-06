@@ -33,7 +33,7 @@ import {
   TableRow,
 } from "@/components/ui/table";
 import { useBreadcrumbs } from "@/components/layout/breadcrumb-context";
-import { agentFetchJson } from "@/lib/review-api";
+import { agentFetchJson, peekAgentCache } from "@/lib/review-api";
 import {
   getTaskBadgeProps,
   mapApiTaskToItem,
@@ -47,6 +47,8 @@ import {
 } from "@/components/tasks/create-task-dialog";
 
 export type { TaskItem, TaskStatus };
+
+const TASKS_PATH = "/api/v1/tasks?limit=100";
 
 export interface TasksViewProps {
   canLoadFromApi?: boolean;
@@ -63,8 +65,22 @@ export function TasksView({
   initialRepositories = [],
   getToken,
 }: TasksViewProps) {
-  const [tasks, setTasks] = React.useState<TaskItem[]>(initialTasks);
-  const [isLoading, setIsLoading] = React.useState(canLoadFromApi);
+  // Paint the last known tasks instantly on revisit; the effect below always
+  // refetches real data and swaps it in.
+  const [cachedTasks] = React.useState(() =>
+    canLoadFromApi
+      ? peekAgentCache<TaskListApiResponse>(TASKS_PATH)?.items?.map(
+          mapApiTaskToItem
+        )
+      : undefined
+  );
+  const [tasks, setTasks] = React.useState<TaskItem[]>(
+    cachedTasks ?? initialTasks
+  );
+  const [isLoading, setIsLoading] = React.useState(
+    canLoadFromApi && !cachedTasks
+  );
+  const hasLoadedRef = React.useRef(Boolean(cachedTasks));
   const [loadError, setLoadError] = React.useState<string | null>(null);
   const [filterTab, setFilterTab] = React.useState<string>("all");
   const [search, setSearch] = React.useState("");
@@ -86,13 +102,15 @@ export function TasksView({
     let active = true;
 
     const loadTasks = async () => {
-      setIsLoading(true);
+      // Only show the skeleton before the first data; later reloads are quiet.
+      if (!hasLoadedRef.current) {
+        setIsLoading(true);
+      }
       setLoadError(null);
       try {
-        const res = await agentFetchJson<TaskListApiResponse>(
-          "/api/v1/tasks?limit=100",
-          { getToken }
-        );
+        const res = await agentFetchJson<TaskListApiResponse>(TASKS_PATH, {
+          getToken,
+        });
         if (!res.ok) {
           if (active) {
             const msg =
@@ -106,6 +124,7 @@ export function TasksView({
         }
         if (active) {
           setTasks((res.data.items ?? []).map(mapApiTaskToItem));
+          hasLoadedRef.current = true;
         }
       } catch {
         if (active) {
@@ -247,7 +266,7 @@ export function TasksView({
   return (
     <div className="space-y-6">
       {/* Header with Title and Create Button */}
-      <div className="flex flex-col justify-between gap-5 border-b border-dashed border-[oklch(95%_0.01_80/0.14)] pb-7 sm:flex-row sm:items-end">
+      <div className="flex flex-col justify-between gap-5 border-b border-dashed border-[oklch(95%_0.01_80/0.14)] pb-7 sm:items-start lg:flex-row lg:items-end">
         <div>
           <h1 className="font-display text-[2.4rem] text-bone lg:text-[3.1rem]">
             Agent Tasks
@@ -269,8 +288,12 @@ export function TasksView({
       </div>
 
       {/* Filter and Search Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2">
-        <Tabs value={filterTab} onValueChange={setFilterTab}>
+      <div className="flex flex-col justify-between gap-3 pt-2 xl:flex-row xl:items-center">
+        <Tabs
+          value={filterTab}
+          onValueChange={setFilterTab}
+          className="min-w-0"
+        >
           <TabsList className="bg-muted/60">
             <TabsTrigger value="all">All</TabsTrigger>
             <TabsTrigger value="running" className="gap-1.5">
@@ -289,7 +312,7 @@ export function TasksView({
           </TabsList>
         </Tabs>
 
-        <div className="relative w-full sm:w-72">
+        <div className="relative w-full xl:w-72">
           <Input
             placeholder="Search by title, repo, or branch..."
             value={search}

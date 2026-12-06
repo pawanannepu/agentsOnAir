@@ -1,14 +1,29 @@
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Generator
 
+import pytest
 import pytest_asyncio
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
+from app.api.dependencies.membership_cache import membership_cache
 from app.core.config import settings
 from app.infrastructure.db import session as db_session_module
-from app.infrastructure.db.session import get_db
+from app.infrastructure.db.session import get_db, get_parallel_read_session_factory
 from app.main import app
+
+
+@pytest.fixture(autouse=True)
+def _disable_membership_cache() -> Generator[None, None, None]:
+    """Tests edit memberships directly in the database, so skip the API cache."""
+    original_ttl = membership_cache._ttl
+    membership_cache._ttl = 0
+    membership_cache.invalidate_all()
+    try:
+        yield
+    finally:
+        membership_cache._ttl = original_ttl
+        membership_cache.invalidate_all()
 
 
 @pytest_asyncio.fixture
@@ -51,6 +66,7 @@ async def client(db_session: AsyncSession) -> AsyncGenerator[AsyncClient, None]:
     original_factory = db_session_module.async_session_factory
     db_session_module.async_session_factory = isolated_factory
     app.dependency_overrides[get_db] = override_get_db
+    app.dependency_overrides[get_parallel_read_session_factory] = lambda: None
 
     transport = ASGITransport(app=app)
     try:

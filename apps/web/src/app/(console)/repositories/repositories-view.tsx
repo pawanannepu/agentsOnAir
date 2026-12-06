@@ -51,7 +51,7 @@ import {
 } from "@/components/repositories/connect-repository-dialog";
 import { useBreadcrumbs } from "@/components/layout/breadcrumb-context";
 import { toast } from "@/components/ui/sonner";
-import { agentFetchJson } from "@/lib/review-api";
+import { agentFetchJson, peekAgentCache } from "@/lib/review-api";
 
 export interface GuardrailPolicyDto {
   protected_branches: string[];
@@ -113,6 +113,32 @@ const mockRepositories: RepositoryItem[] = [
   },
 ];
 
+const REPOSITORIES_PATH = "/api/v1/repositories";
+
+interface RepositoryListResponse {
+  items?: Array<{
+    id: string;
+    name: string;
+    full_name: string;
+    default_branch: string;
+    is_private: boolean;
+    effective_policy?: GuardrailPolicyDto;
+  }>;
+}
+
+function mapRepositoryItems(data: RepositoryListResponse): RepositoryItem[] {
+  return (data.items ?? []).map((item) => ({
+    id: item.id,
+    name: item.name,
+    fullName: item.full_name,
+    defaultBranch: item.default_branch,
+    isPrivate: item.is_private,
+    activeTasks: 0,
+    lastSynced: "Synced",
+    effectivePolicy: item.effective_policy,
+  }));
+}
+
 export function RepositoriesView({
   canLoadFromApi = false,
   isAdmin = false,
@@ -120,10 +146,20 @@ export function RepositoriesView({
 }: RepositoriesViewProps) {
   useBreadcrumbs([{ label: "Repositories" }]);
 
+  // Paint the last known repositories instantly on revisit; the effect below
+  // always refetches real data and swaps it in.
+  const [cachedRepositories] = React.useState(() => {
+    if (!canLoadFromApi) return undefined;
+    const cached = peekAgentCache<RepositoryListResponse>(REPOSITORIES_PATH);
+    return cached ? mapRepositoryItems(cached) : undefined;
+  });
   const [repositories, setRepositories] = React.useState<RepositoryItem[]>(
-    canLoadFromApi ? [] : mockRepositories
+    cachedRepositories ?? (canLoadFromApi ? [] : mockRepositories)
   );
-  const [isLoading, setIsLoading] = React.useState(canLoadFromApi);
+  const [isLoading, setIsLoading] = React.useState(
+    canLoadFromApi && !cachedRepositories
+  );
+  const hasLoadedRef = React.useRef(Boolean(cachedRepositories));
   const [loadError, setLoadError] = React.useState<string | null>(null);
 
   const [selectedRepo, setSelectedRepo] = React.useState<RepositoryItem | null>(
@@ -155,19 +191,15 @@ export function RepositoriesView({
     let active = true;
 
     const loadRepositories = async () => {
-      setIsLoading(true);
+      if (!hasLoadedRef.current) {
+        setIsLoading(true);
+      }
       setLoadError(null);
       try {
-        const res = await agentFetchJson<{
-          items?: Array<{
-            id: string;
-            name: string;
-            full_name: string;
-            default_branch: string;
-            is_private: boolean;
-            effective_policy?: GuardrailPolicyDto;
-          }>;
-        }>("/api/v1/repositories", { getToken });
+        const res = await agentFetchJson<RepositoryListResponse>(
+          REPOSITORIES_PATH,
+          { getToken }
+        );
 
         if (!res.ok) {
           if (active) {
@@ -180,19 +212,8 @@ export function RepositoriesView({
           return;
         }
         if (active) {
-          const mapped: RepositoryItem[] = (res.data.items ?? []).map(
-            (item) => ({
-              id: item.id,
-              name: item.name,
-              fullName: item.full_name,
-              defaultBranch: item.default_branch,
-              isPrivate: item.is_private,
-              activeTasks: 0,
-              lastSynced: "Synced",
-              effectivePolicy: item.effective_policy,
-            })
-          );
-          setRepositories(mapped);
+          setRepositories(mapRepositoryItems(res.data));
+          hasLoadedRef.current = true;
         }
       } catch {
         if (active) {
@@ -329,7 +350,7 @@ export function RepositoriesView({
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-col justify-between gap-5 border-b border-dashed border-[oklch(95%_0.01_80/0.14)] pb-7 sm:flex-row sm:items-end">
+      <div className="flex flex-col justify-between gap-5 border-b border-dashed border-[oklch(95%_0.01_80/0.14)] pb-7 sm:items-start lg:flex-row lg:items-end">
         <div>
           <h1 className="font-display text-[2.4rem] text-bone lg:text-[3.1rem]">
             Connected Repositories
@@ -489,7 +510,7 @@ export function RepositoriesView({
 
           {selectedRepo && (
             <Tabs defaultValue="guardrails" className="w-full">
-              <TabsList className="grid w-full grid-cols-4 h-auto">
+              <TabsList className="grid h-auto w-full grid-cols-2 sm:grid-cols-4">
                 <TabsTrigger value="guardrails" className="text-xs py-1.5">
                   Guardrails
                 </TabsTrigger>

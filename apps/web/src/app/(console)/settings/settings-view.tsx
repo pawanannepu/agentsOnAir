@@ -368,7 +368,7 @@ export function SettingsView({
   if (!isAdmin) {
     return (
       <div className="space-y-6 max-w-4xl">
-        <div className="flex flex-col justify-between gap-5 border-b border-dashed border-[oklch(95%_0.01_80/0.14)] pb-7 sm:flex-row sm:items-end">
+        <div className="flex flex-col justify-between gap-5 border-b border-dashed border-[oklch(95%_0.01_80/0.14)] pb-7 sm:items-start lg:flex-row lg:items-end">
           <div>
             <h1 className="font-display text-[2.4rem] text-bone lg:text-[3.1rem]">
               Workspace Settings
@@ -421,7 +421,7 @@ export function SettingsView({
 
   return (
     <div className="space-y-6 max-w-4xl">
-      <div className="flex flex-col justify-between gap-5 border-b border-dashed border-[oklch(95%_0.01_80/0.14)] pb-7 sm:flex-row sm:items-end">
+      <div className="flex flex-col justify-between gap-5 border-b border-dashed border-[oklch(95%_0.01_80/0.14)] pb-7 sm:items-start lg:flex-row lg:items-end">
         <div>
           <h1 className="font-display text-[2.4rem] text-bone lg:text-[3.1rem]">
             Workspace Settings

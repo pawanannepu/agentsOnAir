@@ -8,6 +8,17 @@ interface TokenCacheEntry {
 let cachedEntry: TokenCacheEntry | null = null;
 let inFlightPromise: Promise<string | null> | null = null;
 
+/**
+ * Synchronously return the cached access token if it is still valid, without
+ * fetching. Lets render code key per-user caches before any await happens.
+ */
+export function peekClientAccessToken(): string | null {
+  if (cachedEntry && cachedEntry.expiresAtMs > Date.now()) {
+    return cachedEntry.token;
+  }
+  return null;
+}
+
 export function clearClientAccessTokenCache(): void {
   cachedEntry = null;
   inFlightPromise = null;

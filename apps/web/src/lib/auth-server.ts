@@ -93,6 +93,35 @@ export async function requireConsoleOrg(): Promise<ConsoleOrgSession> {
 }
 
 /**
+ * Build a provisional sidebar context from the verified access token alone,
+ * with no network call, so the console can render before the full profile
+ * (display name, organization names) streams in.
+ */
+export function seedConsoleSidebarContext(
+  claims: AccessTokenClaims | null
+): ConsoleSidebarContext {
+  if (!claims) {
+    return { user: null, activeOrg: null, orgs: [] };
+  }
+  return {
+    user: {
+      id: claims.userId,
+      email: claims.email || "",
+      username: claims.username || "",
+    },
+    activeOrg: claims.orgId
+      ? {
+          id: claims.orgId,
+          name: "",
+          slug: "",
+          role: claims.orgRole || "org:member",
+        }
+      : null,
+    orgs: [],
+  };
+}
+
+/**
  * Load user, active organization, and org list for the console sidebar inside
  * a <Suspense> boundary. Returns empty context when unauthenticated or unreachable.
  */
