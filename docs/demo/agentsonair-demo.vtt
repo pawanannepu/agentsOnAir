@@ -1,0 +1,85 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:02.892
+agentsOnAir — Self-hosted AI agents that fix GitHub issues and review pull requests
+
+00:00:02.892 --> 00:00:10.582
+The landing page — What signed-out visitors see on your instance
+
+00:00:10.582 --> 00:00:21.133
+Create an account — Self-hosted sign-in: no third-party auth service
+
+00:00:21.133 --> 00:00:26.392
+Create your organization — Each organization has its own repos, keys, rules and members
+
+00:00:26.392 --> 00:00:37.513
+Connect a repository — Point the agents at a GitHub repo they can work on
+
+00:00:37.513 --> 00:00:45.363
+Bring your own model keys — Keys are encrypted at rest (AES-256-GCM) and never shown again
+
+00:00:45.363 --> 00:00:53.298
+Pick a live model — The model list is fetched in real time from your provider
+
+00:00:53.298 --> 00:00:58.326
+GitHub access — A token lets the agent push a branch and open a pull request
+
+00:00:58.326 --> 00:01:02.247
+Sandboxed execution — Every task runs in a fresh Docker container (or an E2B microVM)
+
+00:01:02.247 --> 00:01:07.954
+Guardrails you control — Spend caps, timeouts, network egress, protected branches, approvals
+
+00:01:07.954 --> 00:01:24.907
+Give the agent a task — From the console, or by labelling a GitHub issue
+
+00:01:24.907 --> 00:01:39.029
+Watch it work, live — Sandbox terminal, workflow steps, and budget stream in real time
+
+00:01:39.029 --> 00:01:39.547
+Plan, edit, test, review, repeat — An independent AI reviewer checks each change before it ships
+
+00:01:39.547 --> 00:01:47.547
+Fix written, tested and reviewed — Opening the PR needs a GitHub token with write access; this demo's token is read-only
+
+00:01:47.547 --> 00:02:04.254
+Teach the reviewer your rules — Per-repository guardrails, rules, examples and learned preferences
+
+00:02:04.254 --> 00:02:14.211
+Review any pull request — The reviewer reads the diff plus the code it touches
+
+00:02:14.211 --> 00:02:18.673
+Reviewing with full repository context — Findings are ranked critical to info, with suggested patches
+
+00:02:18.673 --> 00:02:22.190
+Findings ready in the console — Posting them as GitHub comments needs write access; this demo's token is read-only
+
+00:02:22.190 --> 00:02:37.600
+Accept or dismiss findings — The reviewer learns your team's taste from every decision
+
+00:02:37.601 --> 00:02:49.919
+Learned preferences — Dismissed patterns are dampened, then suppressed in future reviews
+
+00:02:49.919 --> 00:03:10.209
+Home — Live metrics and the latest runs across the organization
+
+00:03:10.209 --> 00:03:24.195
+Analytics — Review turnaround, task duration, acceptance rate and daily AI spend
+
+00:03:24.195 --> 00:03:39.369
+Invite your team — Admin and member roles, with invitation links (or email via SMTP)
+
+00:03:39.369 --> 00:03:42.680
+Multiple organizations — Switch workspaces; each keeps its own repos, keys and audit log
+
+00:03:42.680 --> 00:03:49.981
+Profile & Security — Change your password and revoke other sessions
+
+00:03:49.981 --> 00:03:52.683
+Works on your phone — Every console screen is responsive
+
+00:03:52.683 --> 00:04:05.260
+Works on your phone — Every console screen is responsive
+
+00:04:05.260 --> 00:04:10.235
+Self-host it today — github.com/pawanannepu/agentsOnAir · MIT licensed

@@ -208,6 +208,7 @@ class CodeReviewAnalyzerNode:
                 api_key=self.api_key,
                 messages=[{"role": "user", "content": pr_prompt}],
                 system_prompt=system,
+                json_mode=True,
             )
             llm_prompt_tokens = completion.prompt_tokens
             llm_completion_tokens = completion.completion_tokens

@@ -266,6 +266,7 @@ class ForgeCoderAgent(ForgeAgent):
                 api_key=self._api_key,
                 messages=messages,
                 system_prompt=_FORGE_SYSTEM_PROMPT,
+                json_mode=True,
             )
             saw_llm_call = True
             total_prompt_tokens += completion.prompt_tokens
@@ -541,6 +542,7 @@ class ReviewerCriticAgent(ReviewerCritic):
                         }
                     ],
                     system_prompt=_REVIEWER_SYSTEM_PROMPT,
+                    json_mode=True,
                 )
                 llm_prompt_tokens = completion.prompt_tokens
                 llm_completion_tokens = completion.completion_tokens

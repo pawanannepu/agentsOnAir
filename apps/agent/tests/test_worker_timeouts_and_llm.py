@@ -320,3 +320,63 @@ async def test_free_model_skips_budget_exceeded_on_empty_diff_or_zero_cap():
         is_free_model=False,
     )
     assert paid_halt == "budget_exceeded"
+
+
+@pytest.mark.asyncio
+async def test_json_mode_requests_json_object_and_falls_back_when_unsupported():
+    """JSON mode asks for response_format, retrying without it if rejected."""
+    import json as _json
+
+    sent: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = _json.loads(request.content)
+        sent.append(body)
+        if body.get("model") == "legacy/no-json-mode" and "response_format" in body:
+            return httpx.Response(
+                400, json={"error": {"message": "response_format is not supported"}}
+            )
+        return httpx.Response(
+            200,
+            json={
+                "model": body["model"],
+                "choices": [{"message": {"content": '{"action": "finish"}'}}],
+                "usage": {"prompt_tokens": 3, "completion_tokens": 2},
+            },
+        )
+
+    mock_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    llm = LLMChatClient(http_client=mock_client)
+    try:
+        res = await llm.complete(
+            provider="openrouter",
+            model="amazon/ergo-1.0",
+            api_key="sk-or-v1-test",
+            messages=[{"role": "user", "content": "go"}],
+            json_mode=True,
+        )
+        assert res.content == '{"action": "finish"}'
+        assert sent[-1]["response_format"] == {"type": "json_object"}
+
+        await llm.complete(
+            provider="openai",
+            model="gpt-test",
+            api_key="sk-test",
+            messages=[{"role": "user", "content": "go"}],
+        )
+        assert "response_format" not in sent[-1]
+
+        sent.clear()
+        res = await llm.complete(
+            provider="openrouter",
+            model="legacy/no-json-mode",
+            api_key="sk-or-v1-test",
+            messages=[{"role": "user", "content": "go"}],
+            json_mode=True,
+        )
+        assert res.content == '{"action": "finish"}'
+        assert len(sent) == 2
+        assert "response_format" in sent[0]
+        assert "response_format" not in sent[1]
+    finally:
+        await mock_client.aclose()

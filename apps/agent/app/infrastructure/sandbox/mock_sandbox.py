@@ -151,12 +151,15 @@ class MockSandboxSession(SandboxSession):
         if not self._active:
             raise RuntimeError("Sandbox session has been terminated")
         target_dir = self._resolve_workspace_path(directory)
+        # Relative to the resolved root: on macOS the temp dir (/var/...) is a
+        # symlink to /private/var/..., which os.walk reports in resolved form.
+        root_dir = os.path.realpath(self._workspace_dir)
         file_list: list[str] = []
         for root, _, files in os.walk(target_dir):
             if ".git" in root:
                 continue
             for name in files:
-                rel = os.path.relpath(os.path.join(root, name), self._workspace_dir)
+                rel = os.path.relpath(os.path.join(root, name), root_dir)
                 file_list.append(rel)
         return sorted(file_list)
 

@@ -187,8 +187,15 @@ class LLMChatClient:
         system_prompt: str | None = None,
         temperature: float = 0.2,
         max_tokens: int = 8192,
+        json_mode: bool = False,
     ) -> LLMCompletionResult:
-        """Send a chat completion request to the configured AI provider."""
+        """Send a chat completion request to the configured AI provider.
+
+        ``json_mode`` asks OpenAI-compatible providers to return a single JSON
+        object (``response_format: json_object``). Agentic models that would
+        otherwise answer with prose (for example Amazon Ergo on OpenRouter)
+        then follow the JSON action protocol. Anthropic ignores it.
+        """
         clean_key = api_key.strip()
         if not clean_key:
             raise ExternalServiceError(f"Missing API key for provider '{provider}'.")
@@ -212,6 +219,7 @@ class LLMChatClient:
                 system_prompt=system_prompt,
                 temperature=temperature,
                 max_tokens=max_tokens,
+                json_mode=json_mode,
             )
 
         raise ExternalServiceError(f"Unsupported AI provider: {provider}")
@@ -586,6 +594,7 @@ class LLMChatClient:
         system_prompt: str | None,
         temperature: float,
         max_tokens: int,
+        json_mode: bool = False,
     ) -> LLMCompletionResult:
         url = (
             "https://openrouter.ai/api/v1/chat/completions"
@@ -613,7 +622,13 @@ class LLMChatClient:
         }
         if provider == "openrouter":
             payload["usage"] = {"include": True}
+        if json_mode:
+            payload["response_format"] = {"type": "json_object"}
         resp = await self._post_json(url, headers, payload)
+        if json_mode and resp.status_code == 400 and "response_format" in resp.text:
+            # The model does not support JSON mode: fall back to prompt-only JSON.
+            payload.pop("response_format", None)
+            resp = await self._post_json(url, headers, payload)
         if resp.status_code >= 400:
             err_detail = resp.text[:400]
             raise ExternalServiceError(
