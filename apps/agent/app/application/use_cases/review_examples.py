@@ -78,7 +78,9 @@ class ReviewExamplesUseCase:
         self, repo_full_name: str, installation_id: int, pr_number: int
     ) -> tuple[str, str, list[str], str, int, datetime]:
         try:
-            token = await self._github_gateway.get_installation_token(installation_id)
+            token = await self._github_gateway.get_installation_token(
+                installation_id, repository=repo_full_name
+            )
             pr_data = await self._github_gateway.get_pull_request(
                 repo_full_name, pr_number, token
             )

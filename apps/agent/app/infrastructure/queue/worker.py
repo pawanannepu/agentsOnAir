@@ -636,7 +636,9 @@ async def execute_pr_review_job(
                 )
 
                 read_token = await github_service.get_installation_token(
-                    repo.github_installation_id, write_access=False
+                    repo.github_installation_id,
+                    write_access=False,
+                    repository=repo.full_name,
                 )
                 with tempfile.TemporaryDirectory(prefix="aoa-pr-review-") as tmpdir:
                     checked_out = await _checkout_pr_repo_for_review(

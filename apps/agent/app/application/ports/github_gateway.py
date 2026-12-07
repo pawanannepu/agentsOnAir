@@ -8,9 +8,12 @@ class GitHubGateway(Protocol):
     """Port interface for GitHub App interactions."""
 
     async def get_installation_token(
-        self, installation_id: int, write_access: bool = False
+        self,
+        installation_id: int,
+        write_access: bool = False,
+        repository: str | None = None,
     ) -> str:
-        """Obtain short-lived installation access token."""
+        """Obtain a short-lived access token, scoped to ``repository`` if given."""
         ...
 
     async def push_branch(

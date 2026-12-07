@@ -225,6 +225,15 @@ class SandboxWorkspace:
         )
 
         if install_command and install_command.strip():
+            if not getattr(self.session, "allows_networked_setup", True):
+                # The install step runs repository code; where the provider cannot
+                # keep a networked sandbox away from the host, cut network first.
+                await self.session.restrict_network("off_after_install", [])
+                await self._emit_log(
+                    "\u001b[33m[workspace:install]\u001b[0m Network access is off "
+                    "for install commands in this sandbox (operator setting "
+                    "SANDBOX_DOCKER_ALLOW_NETWORK).\n"
+                )
             await self._emit_log(
                 f"\u001b[34m[workspace:install]\u001b[0m $ {install_command}\n"
             )

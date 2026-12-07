@@ -407,7 +407,7 @@ def build_task_cycle_graph(
                     approved_hashes.append(classification.action_hash)
 
         write_token = await github_gateway.get_installation_token(
-            installation_id, write_access=True
+            installation_id, write_access=True, repository=repo_full_name
         )
         is_stub_token = write_token.startswith("ghs_write_")
         if is_stub_token and ctx.get("clone_with_read_token"):

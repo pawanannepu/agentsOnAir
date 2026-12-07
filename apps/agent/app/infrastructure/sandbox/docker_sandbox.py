@@ -15,6 +15,7 @@ from app.application.ports.sandbox import (
     SandboxProvider,
     SandboxSession,
 )
+from app.core.config import settings
 from app.domain.exceptions import ExternalServiceError, GuardrailBlockedError
 from app.infrastructure.sandbox.mock_sandbox import collect_workspace_diff
 
@@ -22,6 +23,15 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_DOCKER_IMAGE = "node:22-bookworm"
 CONTAINER_WORKDIR = "/workspace"
+
+
+def sandbox_container_user() -> str:
+    """Return the non-root ``uid:gid`` sandbox containers run as."""
+    configured = settings.SANDBOX_DOCKER_USER.strip()
+    if configured and configured.split(":", 1)[0] not in ("0", "root"):
+        return configured
+    uid, gid = os.getuid(), os.getgid()
+    return f"{uid}:{gid}" if uid != 0 else "1000:1000"
 
 
 async def check_docker_daemon(image: str | None = None) -> tuple[bool, str]:
@@ -81,9 +91,12 @@ class DockerSandboxSession(SandboxSession):
         timeout_seconds: int = 600,
         network_egress_mode: str = "off_after_install",
         allowed_egress_domains: Sequence[str] | None = None,
+        network_allowed: bool = False,
     ) -> None:
         self._id = sandbox_id
         self._workspace_dir = workspace_dir
+        self._network_allowed = network_allowed
+        self._network_detached = False
         self._meta_dir = tempfile.mkdtemp(prefix=f"aon_docker_meta_{sandbox_id}_")
         self._system_gitconfig = os.path.join(self._meta_dir, "gitconfig")
         with open(self._system_gitconfig, "a", encoding="utf-8"):
@@ -119,6 +132,11 @@ class DockerSandboxSession(SandboxSession):
     @property
     def network_restricted(self) -> bool:
         return self._network_restricted
+
+    @property
+    def allows_networked_setup(self) -> bool:
+        """Whether install commands may run before the network is cut."""
+        return self._network_allowed or self._container_name is None
 
     def _resolve_workspace_path(self, path: str) -> str:
         root = os.path.realpath(self._workspace_dir)
@@ -287,21 +305,47 @@ class DockerSandboxSession(SandboxSession):
         domains = list(allowed_domains or [])
         self._network_egress_mode = mode
         self._allowed_egress_domains = domains
-        self._network_restricted = mode in ("off_after_install", "allowlist")
+        if not self._container_name:
+            self._network_restricted = mode in ("off_after_install", "allowlist")
+            return
 
-        if self._container_name and (
-            mode == "off_after_install" or (mode == "allowlist" and len(domains) == 0)
-        ):
-            proc = await asyncio.create_subprocess_exec(
-                "docker",
-                "network",
-                "disconnect",
-                "bridge",
+        # Docker cannot filter by domain or keep a networked container away from
+        # the host, so anything but operator-approved "unrestricted" egress
+        # detaches the container from every network, and failure is fatal.
+        if mode == "unrestricted" and self._network_allowed:
+            self._network_restricted = False
+            return
+        if mode == "allowlist" and domains:
+            logger.warning(
+                "Docker sandbox %s cannot enforce a domain allowlist; "
+                "disabling all network access instead.",
                 self._container_name,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
             )
-            await proc.communicate()
+        await self._detach_all_networks()
+        self._network_restricted = True
+
+    async def _detach_all_networks(self) -> None:
+        assert self._container_name is not None
+        if self._network_detached:
+            return
+        proc = await asyncio.create_subprocess_exec(
+            "docker",
+            "network",
+            "disconnect",
+            "--force",
+            "bridge",
+            self._container_name,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.PIPE,
+        )
+        _, stderr_b = await proc.communicate()
+        if proc.returncode != 0:
+            err = stderr_b.decode("utf-8", errors="replace").strip()
+            raise ExternalServiceError(
+                "Could not cut network access for the Docker sandbox; "
+                f"stopping for safety. {err[:200]}".strip()
+            )
+        self._network_detached = True
 
     async def terminate(self) -> None:
         if self._active:
@@ -333,9 +377,15 @@ class DockerSandboxProvider(SandboxProvider):
         self,
         image: str = DEFAULT_DOCKER_IMAGE,
         use_container: bool = False,
+        network_allowed: bool | None = None,
     ) -> None:
         self._image = (image or DEFAULT_DOCKER_IMAGE).strip() or DEFAULT_DOCKER_IMAGE
         self._use_container = use_container
+        self._network_allowed = (
+            settings.sandbox_docker_network_allowed
+            if network_allowed is None
+            else network_allowed
+        )
 
     @property
     def image(self) -> str:
@@ -360,6 +410,11 @@ class DockerSandboxProvider(SandboxProvider):
 
         if self._use_container:
             candidate_name = f"aon_sbx_{sandbox_id}"
+            user = sandbox_container_user()
+            if os.getuid() == 0:
+                uid, _, gid = user.partition(":")
+                if uid.isdigit():
+                    os.chown(temp_dir, int(uid), int(gid) if gid.isdigit() else -1)
             try:
                 proc = await asyncio.create_subprocess_exec(
                     "docker",
@@ -380,10 +435,21 @@ class DockerSandboxProvider(SandboxProvider):
                     "ALL",
                     "--security-opt",
                     "no-new-privileges:true",
+                    # Never run the image's own entrypoint, never as root.
+                    "--entrypoint",
+                    "sleep",
+                    "--user",
+                    user,
+                    "-e",
+                    "HOME=/tmp",
+                    # Host aliases resolve to the container itself, not the host.
+                    "--add-host",
+                    "host.docker.internal:127.0.0.1",
+                    "--add-host",
+                    "gateway.docker.internal:127.0.0.1",
                     "-e",
                     "GIT_CONFIG_SYSTEM=/dev/null",
                     self._image,
-                    "sleep",
                     "infinity",
                     stdout=asyncio.subprocess.PIPE,
                     stderr=asyncio.subprocess.PIPE,
@@ -415,6 +481,7 @@ class DockerSandboxProvider(SandboxProvider):
             timeout_seconds=timeout_seconds,
             network_egress_mode=network_egress_mode,
             allowed_egress_domains=allowed_egress_domains,
+            network_allowed=self._network_allowed,
         )
         try:
             if container_name:

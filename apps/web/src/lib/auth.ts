@@ -158,27 +158,7 @@ export async function verifyAccessToken(
   }
 }
 
-export function validateRedirectUrl(
-  raw: string | null | undefined,
-  fallback = "/tasks"
-): string {
-  if (!raw) {
-    return fallback;
-  }
-  const trimmed = raw.trim();
-  if (
-    !trimmed.startsWith("/") ||
-    trimmed.startsWith("//") ||
-    trimmed.includes("\\")
-  ) {
-    return fallback;
-  }
-  const beforeSlash = trimmed.split("/", 2)[1] ?? "";
-  if (beforeSlash.includes(":")) {
-    return fallback;
-  }
-  return trimmed;
-}
+export { validateRedirectUrl } from "./safe-redirect";
 
 export function shouldUseSecureCookies(req?: Request): boolean {
   if (isProductionEnv()) {

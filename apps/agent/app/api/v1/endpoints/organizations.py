@@ -1328,7 +1328,10 @@ async def _serialize_github_token_status(
     return GitHubTokenStatusResponse(
         configured=match is not None,
         has_env_fallback=bool(
-            (settings.GITHUB_TOKEN or "").strip()
+            (
+                (settings.GITHUB_TOKEN or "").strip()
+                and settings.github_token_allowed_for(org.id)
+            )
             or (settings.GITHUB_APP_ID and settings.GITHUB_APP_PRIVATE_KEY)
         ),
         key_version=match.key_version if match else None,

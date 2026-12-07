@@ -1,7 +1,13 @@
+import uuid
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Public development defaults; refused when ENVIRONMENT=production.
+_DEFAULT_AUTH_SECRET = "dev-insecure-auth-secret-change-in-production"
+_DEFAULT_CREDENTIALS_KEY = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+_DEFAULT_WEBHOOK_SECRET = "dev_webhook_secret"
 
 
 class Settings(BaseSettings):
@@ -74,19 +80,47 @@ class Settings(BaseSettings):
     MEMBERSHIP_CACHE_TTL_SECONDS: float = Field(default=10, ge=0, le=300)
 
     # Default 32-byte key base64-encoded for development/testing
-    CREDENTIALS_ENCRYPTION_KEY: str = "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+    CREDENTIALS_ENCRYPTION_KEY: str = _DEFAULT_CREDENTIALS_KEY
 
     # GitHub integration
     GITHUB_APP_ID: str | None = None
     GITHUB_APP_PRIVATE_KEY: str | None = None
     GITHUB_TOKEN: str | None = None
-    GITHUB_WEBHOOK_SECRET: str = "dev_webhook_secret"
+    # Organizations allowed to use the server-wide GITHUB_TOKEN when they have
+    # not saved their own: a JSON list of organization UUIDs, or ["*"] for every
+    # organization (only allowed when AUTH_ALLOW_SIGNUP=false, so strangers
+    # cannot sign up and borrow the operator's token).
+    GITHUB_TOKEN_ORG_IDS: list[str] = []
+    GITHUB_WEBHOOK_SECRET: str = _DEFAULT_WEBHOOK_SECRET
 
     # Sandbox & Runner
     SANDBOX_PROVIDER: str = "docker"  # "e2b" or "docker"
     E2B_API_KEY: str | None = None
     SANDBOX_TIMEOUT_SECONDS: int = 600
     SANDBOX_COMMAND_TIMEOUT_SECONDS: int = 120
+    # Docker images organizations may pick for the Docker sandbox. Entries ending
+    # in "*" match by prefix (e.g. "node:*"). The built-in default is always allowed.
+    SANDBOX_DOCKER_IMAGE_ALLOWLIST: list[str] = [
+        "python:*",
+        "node:*",
+        "golang:*",
+        "rust:*",
+        "ruby:*",
+        "eclipse-temurin:*",
+        "mcr.microsoft.com/devcontainers/*",
+    ]
+    # Linux user the Docker sandbox runs as ("uid:gid"). Empty: the worker's own
+    # uid:gid (so the bind-mounted workspace stays writable), or 1000:1000 when
+    # the worker runs as root. Sandboxes never run as root.
+    SANDBOX_DOCKER_USER: str = ""
+    # Whether code in a Docker sandbox (install commands, "unrestricted" egress)
+    # may use the network. Docker cannot stop a networked container reaching the
+    # host or private addresses, so unset means "only when AUTH_ALLOW_SIGNUP is
+    # false" (a single-tenant install). The repository clone always has network.
+    SANDBOX_DOCKER_ALLOW_NETWORK: bool | None = None
+    # Custom Remote HTTP sandbox hosts allowed to resolve to private, loopback or
+    # link-local addresses (for on-prem sandbox runners). Hostnames or IPs.
+    REMOTE_SANDBOX_PRIVATE_HOST_ALLOWLIST: list[str] = []
 
     # Model providers
     ANTHROPIC_API_KEY: str | None = None
@@ -94,7 +128,7 @@ class Settings(BaseSettings):
     OPENROUTER_API_KEY: str | None = None
 
     # Self-hosted authentication
-    AUTH_SECRET: str = "dev-insecure-auth-secret-change-in-production"
+    AUTH_SECRET: str = _DEFAULT_AUTH_SECRET
     AUTH_JWT_PRIVATE_KEY: str | None = None
     AUTH_JWT_PUBLIC_KEY: str | None = None
     AUTH_ALLOW_SIGNUP: bool = True
@@ -124,6 +158,62 @@ class Settings(BaseSettings):
     # Redis telemetry and pubsub
     REDIS_URL: str = "redis://localhost:6379/0"
     ANALYTICS_CACHE_TTL_SECONDS: int = 60
+
+    @model_validator(mode="after")
+    def _validate_security_settings(self) -> "Settings":
+        """Refuse unsafe combinations at startup."""
+        for entry in self.GITHUB_TOKEN_ORG_IDS:
+            if entry.strip() == "*":
+                if self.AUTH_ALLOW_SIGNUP:
+                    raise ValueError(
+                        'GITHUB_TOKEN_ORG_IDS=["*"] shares GITHUB_TOKEN with every '
+                        "organization and requires AUTH_ALLOW_SIGNUP=false."
+                    )
+                continue
+            try:
+                uuid.UUID(entry.strip())
+            except ValueError as exc:
+                raise ValueError(
+                    f"GITHUB_TOKEN_ORG_IDS entry {entry!r} is not an organization UUID."
+                ) from exc
+
+        if self.ENVIRONMENT.strip().lower() == "production":
+            insecure = [
+                name
+                for name, value, default in (
+                    ("AUTH_SECRET", self.AUTH_SECRET, _DEFAULT_AUTH_SECRET),
+                    (
+                        "CREDENTIALS_ENCRYPTION_KEY",
+                        self.CREDENTIALS_ENCRYPTION_KEY,
+                        _DEFAULT_CREDENTIALS_KEY,
+                    ),
+                    (
+                        "GITHUB_WEBHOOK_SECRET",
+                        self.GITHUB_WEBHOOK_SECRET,
+                        _DEFAULT_WEBHOOK_SECRET,
+                    ),
+                )
+                if value == default
+            ]
+            if insecure:
+                raise ValueError(
+                    "These settings still use their public development defaults "
+                    "and must be changed when ENVIRONMENT=production: "
+                    + ", ".join(insecure)
+                )
+        return self
+
+    @property
+    def sandbox_docker_network_allowed(self) -> bool:
+        """Whether tenant code in Docker sandboxes may keep network access."""
+        if self.SANDBOX_DOCKER_ALLOW_NETWORK is not None:
+            return self.SANDBOX_DOCKER_ALLOW_NETWORK
+        return not self.AUTH_ALLOW_SIGNUP
+
+    def github_token_allowed_for(self, org_id: uuid.UUID) -> bool:
+        """Whether an organization may fall back to the server-wide GITHUB_TOKEN."""
+        allowed = {e.strip().lower() for e in self.GITHUB_TOKEN_ORG_IDS}
+        return "*" in allowed or str(org_id).lower() in allowed
 
     @property
     def approval_timeout_seconds(self) -> int:

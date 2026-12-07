@@ -248,7 +248,7 @@ class IngestGitHubWebhookUseCase:
 
                 if self._github_gateway:
                     token = await self._github_gateway.get_installation_token(
-                        repo.github_installation_id
+                        repo.github_installation_id, repository=repo.full_name
                     )
                     pr_info = await self._github_gateway.get_pull_request(
                         repo.full_name, int(issue_number), token

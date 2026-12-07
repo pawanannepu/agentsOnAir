@@ -50,7 +50,9 @@ async def handle_github_webhook(
     github_gateway = GitHubService(
         app_id=settings.GITHUB_APP_ID,
         private_key=settings.GITHUB_APP_PRIVATE_KEY,
-        pat_token=settings.GITHUB_TOKEN,
+        # Webhook work uses the App installation bound to the repository; the
+        # server-wide PAT is never lent to whichever org a webhook maps to.
+        pat_token=None,
     )
     use_case = IngestGitHubWebhookUseCase(
         repository_repo=repo_repo,

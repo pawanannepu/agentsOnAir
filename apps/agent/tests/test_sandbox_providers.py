@@ -116,11 +116,14 @@ async def test_docker_container_mode_lifecycle(monkeypatch: pytest.MonkeyPatch):
 
     flat_cmds = [" ".join(cmd) for cmd in calls]
     assert any(
-        "docker run -d --rm --name" in cmd and "python:3.12-slim sleep infinity" in cmd
+        "docker run -d --rm --name" in cmd
+        and "--entrypoint sleep" in cmd
+        and "--user " in cmd
+        and "python:3.12-slim infinity" in cmd
         for cmd in flat_cmds
     )
     assert any("docker exec" in cmd and "pytest -q" in cmd for cmd in flat_cmds)
-    assert any("docker network disconnect bridge" in cmd for cmd in flat_cmds)
+    assert any("docker network disconnect --force bridge" in cmd for cmd in flat_cmds)
     assert any("docker rm -f" in cmd for cmd in flat_cmds)
 
 
@@ -330,12 +333,18 @@ async def test_remote_http_sandbox_provider_full_lifecycle():
     assert any(method == "DELETE" for method, _, _ in seen)
 
 
-def test_sandbox_validation_helpers():
+def test_sandbox_validation_helpers(monkeypatch: pytest.MonkeyPatch):
     """Validate Docker image and Remote URL rejection rules."""
     assert validate_docker_image("python:3.12-slim") == "python:3.12-slim"
     with pytest.raises(ValidationError):
         validate_docker_image("node:22; rm -rf /")
 
+    # *.internal hosts are refused unless the operator allowlists them.
+    with pytest.raises(ValidationError):
+        validate_remote_sandbox_url("https://sandbox.internal:8443/")
+    monkeypatch.setattr(
+        settings, "REMOTE_SANDBOX_PRIVATE_HOST_ALLOWLIST", ["sandbox.internal"]
+    )
     assert (
         validate_remote_sandbox_url("https://sandbox.internal:8443/")
         == "https://sandbox.internal:8443"

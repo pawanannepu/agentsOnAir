@@ -94,38 +94,60 @@ class GitHubService(GitHubGateway):
             )
         return response
 
-    async def get_installation_token(
-        self, installation_id: int, write_access: bool = False
-    ) -> str:
-        if (
+    def _app_configured(self) -> bool:
+        return bool(
             self._app_id
             and self._private_key
-            and installation_id > 0
             and "placeholder" not in self._private_key.lower()
-        ):
-            now = int(time.time())
-            app_jwt = jwt.encode(
-                {"iat": now - 60, "exp": now + 540, "iss": self._app_id},
-                self._private_key.replace("\\n", "\n"),
-                algorithm="RS256",
+        )
+
+    def _app_jwt(self) -> str:
+        now = int(time.time())
+        return jwt.encode(
+            {"iat": now - 60, "exp": now + 540, "iss": self._app_id},
+            (self._private_key or "").replace("\\n", "\n"),
+            algorithm="RS256",
+        )
+
+    async def _app_request(
+        self, method: str, url: str, json_body: dict[str, Any] | None = None
+    ) -> httpx.Response:
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {self._app_jwt()}",
+            "User-Agent": "agentsOnAir",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        if self._http_client is not None:
+            return await self._http_client.request(
+                method, url, headers=headers, json=json_body
             )
+        async with httpx.AsyncClient(timeout=15.0) as client:
+            return await client.request(method, url, headers=headers, json=json_body)
+
+    async def get_installation_token(
+        self,
+        installation_id: int,
+        write_access: bool = False,
+        repository: str | None = None,
+    ) -> str:
+        """Return an App installation token, else the PAT, else a dev placeholder.
+
+        ``repository`` (``owner/name``) scopes an App token to that one
+        repository, so it cannot reach the installation's other repositories.
+        """
+        if self._app_configured() and installation_id > 0:
             perm = "write" if write_access else "read"
             url = (
                 f"{self._api_base_url}/app/installations/"
                 f"{installation_id}/access_tokens"
             )
-            headers = {
-                "Accept": "application/vnd.github+json",
-                "Authorization": f"Bearer {app_jwt}",
-                "User-Agent": "agentsOnAir",
-                "X-GitHub-Api-Version": "2022-11-28",
+            payload: dict[str, Any] = {
+                "permissions": {"contents": perm, "pull_requests": perm}
             }
-            payload = {"permissions": {"contents": perm, "pull_requests": perm}}
-            if self._http_client is not None:
-                resp = await self._http_client.post(url, headers=headers, json=payload)
-            else:
-                async with httpx.AsyncClient(timeout=15.0) as client:
-                    resp = await client.post(url, headers=headers, json=payload)
+            if repository and "/" in repository:
+                payload["repositories"] = [repository.split("/", 1)[1]]
+            resp = await self._app_request("POST", url, payload)
             if resp.status_code < 400:
                 token = str(resp.json().get("token") or "")
                 if token:
@@ -141,6 +163,55 @@ class GitHubService(GitHubGateway):
         # role-tagged placeholder token that _build_headers strips on public calls.
         token_type = "write" if write_access else "read"
         return f"ghs_{token_type}_{installation_id}_{uuid.uuid4().hex[:12]}"
+
+    async def get_repository(
+        self, repo_full_name: str, token: str | None
+    ) -> dict[str, Any] | None:
+        """Return repository metadata as seen by ``token``.
+
+        Returns None when the repository does not exist or the token cannot see
+        it. Raises ExternalServiceError when GitHub cannot answer (rate limits,
+        outages), so callers can tell "no access" from "unknown".
+        """
+        url = f"{self._api_base_url}/repos/{repo_full_name}"
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "User-Agent": "agentsOnAir",
+            "X-GitHub-Api-Version": "2022-11-28",
+        }
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        try:
+            if self._http_client is not None:
+                resp = await self._http_client.get(url, headers=headers)
+            else:
+                async with httpx.AsyncClient(timeout=15.0) as client:
+                    resp = await client.get(url, headers=headers)
+        except httpx.HTTPError as exc:
+            raise ExternalServiceError("GitHub is unreachable") from exc
+        if resp.status_code == 200:
+            data = resp.json()
+            return data if isinstance(data, dict) else None
+        if resp.status_code in (401, 404) or (
+            resp.status_code == 403 and resp.headers.get("x-ratelimit-remaining") != "0"
+        ):
+            return None
+        raise ExternalServiceError(f"GitHub API error {resp.status_code}")
+
+    async def find_repository_installation(self, repo_full_name: str) -> int | None:
+        """Return the GitHub App installation id covering a repository, if any."""
+        if not self._app_configured():
+            return None
+        try:
+            resp = await self._app_request(
+                "GET", f"{self._api_base_url}/repos/{repo_full_name}/installation"
+            )
+        except httpx.HTTPError:
+            return None
+        if resp.status_code != 200:
+            return None
+        installation_id = resp.json().get("id")
+        return int(installation_id) if isinstance(installation_id, int) else None
 
     @staticmethod
     def _assert_branch_allowed(

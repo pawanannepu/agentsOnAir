@@ -420,7 +420,10 @@ class MockGitHubService(GitHubGateway):
         self.call_count = 0
 
     async def get_installation_token(
-        self, installation_id: int, write_access: bool = False
+        self,
+        installation_id: int,
+        write_access: bool = False,
+        repository: str | None = None,
     ) -> str:
         return "mock_token_123"
 
@@ -1383,7 +1386,10 @@ async def test_review_publisher_self_pr_falls_back_to_comment_with_inline():
 
     class SelfReviewGitHubService(GitHubGateway):
         async def get_installation_token(
-            self, installation_id: int, write_access: bool = False
+            self,
+            installation_id: int,
+            write_access: bool = False,
+            repository: str | None = None,
         ) -> str:
             return "tok"
 

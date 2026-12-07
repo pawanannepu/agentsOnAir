@@ -137,7 +137,9 @@ async def trigger_pr_review(
         pat_token=pat_token,
     )
     try:
-        token = await github_service.get_installation_token(repo.github_installation_id)
+        token = await github_service.get_installation_token(
+            repo.github_installation_id, repository=repo.full_name
+        )
         pr_info = await github_service.get_pull_request(
             repo.full_name, pr_number, token
         )

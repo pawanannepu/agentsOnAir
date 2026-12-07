@@ -9,6 +9,7 @@ from urllib.parse import urlparse
 
 from app.application.ports.credential_repository import CredentialRepository
 from app.core.config import settings
+from app.core.network_safety import is_obviously_internal_host, is_private_host_allowed
 from app.domain.entities.credential import CredentialMetadata
 from app.domain.entities.organization import Organization
 from app.domain.exceptions import NotFoundError, ValidationError
@@ -90,7 +91,34 @@ def validate_docker_image(image: str | None) -> str:
         raise ValidationError(
             "Docker image must be a valid image tag without spaces or shell characters."
         )
+    if not is_docker_image_allowed(cleaned):
+        raise ValidationError(
+            f"Docker image '{cleaned}' is not on this server's allowed list "
+            "(SANDBOX_DOCKER_IMAGE_ALLOWLIST). Ask your operator to allow it."
+        )
     return cleaned
+
+
+def is_docker_image_allowed(image: str) -> bool:
+    """Whether the operator's allowlist permits a sandbox image."""
+    if image == DEFAULT_DOCKER_IMAGE:
+        return True
+    # Images from Docker Hub may be written with or without the registry prefix.
+    candidates = {image}
+    for prefix in ("docker.io/library/", "docker.io/"):
+        if image.startswith(prefix):
+            candidates.add(image[len(prefix) :])
+    for pattern in settings.SANDBOX_DOCKER_IMAGE_ALLOWLIST:
+        pattern = pattern.strip()
+        if not pattern:
+            continue
+        for candidate in candidates:
+            if pattern.endswith("*"):
+                if candidate.startswith(pattern[:-1]):
+                    return True
+            elif candidate == pattern:
+                return True
+    return False
 
 
 def validate_e2b_template_id(template_id: str | None) -> str | None:
@@ -128,6 +156,17 @@ def validate_remote_sandbox_url(url: str | None) -> str:
         raise ValidationError(
             "Remote sandbox endpoint URL must not embed credentials; "
             "use Bearer Token instead."
+        )
+    if parsed.query or parsed.fragment or "?" in cleaned or "#" in cleaned:
+        raise ValidationError(
+            "Remote sandbox endpoint URL must not contain a query string or fragment."
+        )
+    if is_obviously_internal_host(parsed.hostname) and not is_private_host_allowed(
+        parsed.hostname
+    ):
+        raise ValidationError(
+            "Remote sandbox endpoint must be a public host. Operators can allow "
+            "on-prem hosts with REMOTE_SANDBOX_PRIVATE_HOST_ALLOWLIST."
         )
     return cleaned
 
@@ -176,6 +215,9 @@ async def resolve_org_sandbox_config(
         if isinstance(raw_image, str) and raw_image.strip()
         else DEFAULT_DOCKER_IMAGE
     )
+    if provider == "docker":
+        # Re-check saved images: the operator's allowlist may have changed.
+        docker_image = validate_docker_image(docker_image)
 
     raw_template = org_settings.get("e2b_template_id")
     e2b_template_id = (
@@ -190,6 +232,8 @@ async def resolve_org_sandbox_config(
         if isinstance(raw_url, str) and raw_url.strip()
         else None
     )
+    if provider == "remote_http" and remote_url:
+        remote_url = validate_remote_sandbox_url(remote_url)
 
     if org is None:
         return ResolvedSandboxConfig(

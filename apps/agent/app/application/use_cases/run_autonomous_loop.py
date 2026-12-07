@@ -494,7 +494,9 @@ class RunAutonomousLoopUseCase:
             read_clone_url: str | None = options.get("repo_url_with_read_token")
             if read_clone_url is None and options.get("clone_with_read_token"):
                 read_token = await self._github_gateway.get_installation_token(
-                    repo.github_installation_id, write_access=False
+                    repo.github_installation_id,
+                    write_access=False,
+                    repository=repo.full_name,
                 )
                 if not read_token.startswith(("ghs_read_", "ghs_write_")):
                     read_clone_url = (

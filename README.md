@@ -84,6 +84,7 @@ cp .env.example apps/web/.env.local  # read by the web console
 | `AUTH_JWT_PRIVATE_KEY` / `AUTH_JWT_PUBLIC_KEY` | empty | Ed25519 keys for production; the commands are in `.env.example`. |
 | `CREDENTIALS_ENCRYPTION_KEY` | dev key | A base64 32-byte key (`openssl rand -base64 32`); encrypts saved API keys and tokens. |
 | `AUTH_ALLOW_SIGNUP` | `true` | `false` to make the server invite-only. |
+| `ENVIRONMENT` | `development` | `production` makes the agent refuse to start while `AUTH_SECRET`, `CREDENTIALS_ENCRYPTION_KEY`, or `GITHUB_WEBHOOK_SECRET` still have their defaults. |
 | `APP_BASE_URL` | `http://localhost:3000` | Your public URL; used in invitation and reset links. |
 | `ALLOWED_ORIGINS` | localhost:3000 | JSON list of web origins allowed to call the API, e.g. `["https://aoa.example.com"]`. |
 
@@ -92,9 +93,11 @@ Optional integrations:
 | Variable(s) | Enables |
 |---|---|
 | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `OPENROUTER_API_KEY` | Server-wide model keys. Organizations can also add their own in Settings. |
-| `GITHUB_TOKEN` | Cloning private repos, pushing branches, and opening PRs. Can also be set per organization in **Settings → GitHub Access**. |
+| `GITHUB_TOKEN`, `GITHUB_TOKEN_ORG_IDS` | A server-wide token for cloning private repos, pushing branches, and opening PRs. It's used only by the organizations listed in `GITHUB_TOKEN_ORG_IDS` (a JSON list of organization ids; `["*"]` means all, and needs `AUTH_ALLOW_SIGNUP=false`). Other organizations add their own token in **Settings → GitHub Access**. |
 | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET` | The GitHub App, so issues, labels, comments, and PRs trigger work automatically. Point its webhook at `<agent-url>/api/v1/webhooks/github`. |
 | `SANDBOX_PROVIDER`, `E2B_API_KEY` | `docker` (default) or `e2b` for Firecracker microVMs. Selectable per organization in Settings. |
+| `SANDBOX_DOCKER_ALLOW_NETWORK` | Network access for install commands and `unrestricted` egress in Docker sandboxes. If unset, it's on only when `AUTH_ALLOW_SIGNUP=false`, because a networked container can reach the host. Use E2B for untrusted users. |
+| `SANDBOX_DOCKER_IMAGE_ALLOWLIST`, `REMOTE_SANDBOX_PRIVATE_HOST_ALLOWLIST` | The Docker images organizations may choose, and the on-prem remote sandbox hosts allowed to use private addresses. |
 | `GITHUB_OAUTH_*`, `GOOGLE_OAUTH_*` | "Continue with GitHub / Google" sign-in buttons. |
 | `SMTP_*` | Real emails. Without SMTP, verification, reset, and invitation links are printed in the agent logs. |
 
@@ -215,7 +218,8 @@ Pre-commit hooks (Husky) run lint, format checks, and typechecks.
 | "Unable to reach agent engine" | The agent API isn't running on `NEXT_PUBLIC_AGENT_API_URL`, or its `ALLOWED_ORIGINS` doesn't include the console's URL. |
 | Signed out after restarting | `AUTH_SECRET` differs between `apps/agent/.env` and `apps/web/.env.local`. |
 | No reset, verification, or invite email | SMTP isn't configured; copy the link from the agent logs. |
-| Task fails at checkout or PR | Add a GitHub token with `repo` scope in **Settings → GitHub Access**. |
+| Task fails at checkout or PR | Add a GitHub token with `repo` scope in **Settings → GitHub Access**, or list the organization in `GITHUB_TOKEN_ORG_IDS` to use the server's token. |
+| `npm install` fails with network errors in a Docker sandbox | Docker sandboxes run install commands offline unless `SANDBOX_DOCKER_ALLOW_NETWORK=true` (or `AUTH_ALLOW_SIGNUP=false`). |
 
 More answers are in the [user guide's FAQ](GUIDE.md#9-troubleshooting--frequently-asked-questions).
 

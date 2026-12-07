@@ -21,11 +21,15 @@ import {
   useAuthProviders,
 } from "@/components/auth/auth-providers-bar";
 import { clearClientAccessTokenCache } from "@/lib/auth-client";
+import { validateRedirectUrl } from "@/lib/safe-redirect";
 
 function SignInForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
-  const redirectUrl = searchParams.get("redirect_url") || "/tasks";
+  const redirectUrl = validateRedirectUrl(
+    searchParams.get("redirect_url"),
+    "/tasks"
+  );
   const queryError = searchParams.get("error");
 
   const { providers } = useAuthProviders();
@@ -70,11 +74,7 @@ function SignInForm() {
       if (!data?.active_org) {
         router.push("/onboarding/organization");
       } else {
-        const safeTarget =
-          redirectUrl.startsWith("/") && !redirectUrl.startsWith("//")
-            ? redirectUrl
-            : "/tasks";
-        router.push(safeTarget);
+        router.push(redirectUrl);
       }
       router.refresh();
     } catch {

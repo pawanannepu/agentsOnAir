@@ -27,6 +27,7 @@ import {
   useAuthProviders,
 } from "@/components/auth/auth-providers-bar";
 import { clearClientAccessTokenCache } from "@/lib/auth-client";
+import { validateRedirectUrl } from "@/lib/safe-redirect";
 
 const USERNAME_PATTERN = /^[a-z0-9_]{3,32}$/;
 
@@ -35,7 +36,10 @@ function SignUpForm() {
   const searchParams = useSearchParams();
   const inviteToken = searchParams.get("invite_token")?.trim() || null;
   const prefillEmail = searchParams.get("email")?.trim() || "";
-  const redirectUrl = searchParams.get("redirect_url") || "/tasks";
+  const redirectUrl = validateRedirectUrl(
+    searchParams.get("redirect_url"),
+    "/tasks"
+  );
   const queryError = searchParams.get("error");
 
   const { providers, loading: providersLoading } = useAuthProviders();
@@ -94,11 +98,7 @@ function SignUpForm() {
       if (!data?.active_org) {
         router.push("/onboarding/organization");
       } else {
-        const safeTarget =
-          redirectUrl.startsWith("/") && !redirectUrl.startsWith("//")
-            ? redirectUrl
-            : "/tasks";
-        router.push(safeTarget);
+        router.push(redirectUrl);
       }
       router.refresh();
     } catch {

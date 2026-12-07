@@ -17,6 +17,10 @@ from app.application.ports.sandbox import (
     SandboxSession,
 )
 from app.domain.exceptions import ExternalServiceError, GuardrailBlockedError
+from app.infrastructure.http.public_transport import (
+    BlockedAddressError,
+    public_only_transport,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -34,9 +38,10 @@ async def check_remote_http_sandbox(
     if not token:
         return False, "No Remote Sandbox Bearer Token is configured."
 
-    client_kwargs: dict[str, Any] = {"timeout": 10.0}
-    if transport is not None:
-        client_kwargs["transport"] = transport
+    client_kwargs: dict[str, Any] = {
+        "timeout": 10.0,
+        "transport": transport or public_only_transport(),
+    }
 
     try:
         async with httpx.AsyncClient(**client_kwargs) as client:
@@ -45,7 +50,14 @@ async def check_remote_http_sandbox(
                 headers={"Authorization": f"Bearer {token}"},
             )
     except httpx.HTTPError as exc:
-        return False, f"Unable to connect to remote sandbox {base}: {exc}"
+        if isinstance(exc.__cause__, BlockedAddressError):
+            return (
+                False,
+                "Remote sandbox host resolves to a private or reserved address.",
+            )
+        # Report the failure class only; error text can leak internal details.
+        logger.info("Remote sandbox health check to %s failed: %s", base, exc)
+        return False, f"Unable to connect to remote sandbox {base}."
 
     if resp.status_code in (401, 403):
         return False, "Remote sandbox rejected Bearer Token (401/403)."
@@ -83,6 +95,7 @@ class RemoteHttpSandboxSession(SandboxSession):
             base_url=self._endpoint_url,
             headers={"Authorization": f"Bearer {self._bearer_token}"},
             timeout=130.0,
+            transport=public_only_transport(),
         )
 
     @property
@@ -138,15 +151,15 @@ class RemoteHttpSandboxSession(SandboxSession):
                 headers=headers,
             )
         except httpx.HTTPError as exc:
+            logger.info("Remote sandbox request %s %s failed: %s", method, path, exc)
             raise ExternalServiceError(
-                f"Remote sandbox request {method} {path} failed: {exc}"
+                f"Remote sandbox request {method} {path} failed ({type(exc).__name__})."
             ) from exc
 
         if resp.status_code >= 400:
-            detail = resp.text[:300].strip()
+            # The response body is not echoed back to users.
             raise ExternalServiceError(
-                f"Remote sandbox returned HTTP {resp.status_code} on "
-                f"{method} {path}: {detail}"
+                f"Remote sandbox returned HTTP {resp.status_code} on {method} {path}."
             )
         if not resp.content:
             return {}
@@ -288,8 +301,7 @@ class RemoteHttpSandboxProvider(SandboxProvider):
             "headers": {"Authorization": f"Bearer {self._bearer_token}"},
             "timeout": 130.0,
         }
-        if self._transport is not None:
-            client_kwargs["transport"] = self._transport
+        client_kwargs["transport"] = self._transport or public_only_transport()
 
         client = httpx.AsyncClient(**client_kwargs)
         try:
@@ -306,8 +318,7 @@ class RemoteHttpSandboxProvider(SandboxProvider):
             )
             if resp.status_code >= 400:
                 raise ExternalServiceError(
-                    f"Remote sandbox /sandboxes returned HTTP {resp.status_code}: "
-                    f"{resp.text[:300]}"
+                    f"Remote sandbox /sandboxes returned HTTP {resp.status_code}."
                 )
             data = resp.json()
             sandbox_id = str(data.get("sandbox_id") or data.get("id") or "").strip()
@@ -315,6 +326,12 @@ class RemoteHttpSandboxProvider(SandboxProvider):
                 raise ExternalServiceError(
                     "Remote sandbox response missing required 'sandbox_id' field."
                 )
+        except httpx.HTTPError as exc:
+            await client.aclose()
+            logger.info("Remote sandbox create failed: %s", exc)
+            raise ExternalServiceError(
+                f"Could not reach remote sandbox ({type(exc).__name__})."
+            ) from exc
         except Exception:
             await client.aclose()
             raise

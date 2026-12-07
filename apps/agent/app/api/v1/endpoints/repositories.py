@@ -33,6 +33,11 @@ from app.application.schemas.review_rules import (
     ReviewRuleResponse,
     ReviewRuleUpdateRequest,
 )
+from app.application.services.github_token_resolver import resolve_org_github_pat
+from app.application.services.repository_access import (
+    RepositoryLookupGateway,
+    verify_repository_access,
+)
 from app.application.use_cases.review_examples import ReviewExamplesUseCase
 from app.application.use_cases.review_feedback import ReviewFeedbackUseCase
 from app.application.use_cases.review_rules import ReviewRulesUseCase
@@ -44,6 +49,9 @@ from app.domain.services.policy_evaluator import PolicyEvaluator
 from app.infrastructure.db.models.task import TaskModel
 from app.infrastructure.db.repositories.audit_log_repository import (
     SqlAlchemyAuditLogRepository,
+)
+from app.infrastructure.db.repositories.credential_repository import (
+    SqlAlchemyCredentialRepository,
 )
 from app.infrastructure.db.repositories.repository_repository import (
     SqlAlchemyRepositoryRepository,
@@ -80,8 +88,8 @@ class ConnectRepositoryRequest(BaseModel):
     full_name: str = Field(..., min_length=3, max_length=255)
     default_branch: str = Field("main", min_length=1, max_length=100)
     is_private: bool = True
-    github_repo_id: int | None = Field(default=None, ge=1)
-    github_installation_id: int | None = Field(default=None, ge=0)
+    # GitHub repository and App installation ids are never taken from the client:
+    # they are bound server-side once the organization proves push access.
 
 
 class RepositoryListResponse(BaseModel):
@@ -165,6 +173,14 @@ async def list_repositories(
     )
 
 
+def get_repository_lookup_gateway() -> RepositoryLookupGateway:
+    """GitHub client used to verify repositories on connect (overridable in tests)."""
+    return GitHubService(
+        app_id=settings.GITHUB_APP_ID,
+        private_key=settings.GITHUB_APP_PRIVATE_KEY,
+    )
+
+
 @router.post("", response_model=RepositoryListItem, status_code=201)
 async def connect_repository(
     payload: ConnectRepositoryRequest,
@@ -172,6 +188,7 @@ async def connect_repository(
         tuple[AuthUserContext, Organization], Depends(require_org_admin)
     ],
     db: Annotated[AsyncSession, Depends(get_db)],
+    github: Annotated[RepositoryLookupGateway, Depends(get_repository_lookup_gateway)],
 ):
     """Connect a GitHub repository to the active organization (org:admin only)."""
     caller, org = auth_ctx
@@ -199,26 +216,30 @@ async def connect_repository(
             detail=f"Repository {full_name} is already connected.",
         )
 
-    github_repo_id = payload.github_repo_id
+    org_token = await resolve_org_github_pat(SqlAlchemyCredentialRepository(db), org.id)
+    try:
+        access = await verify_repository_access(github, full_name, org_token)
+    except ValidationError as exc:
+        raise HTTPException(status_code=422, detail=exc.message) from exc
+
+    github_repo_id = access.github_repo_id
     if github_repo_id is None:
+        # Unverified: an org-scoped synthetic id that no GitHub webhook matches.
         digest = hashlib.sha256(f"{org.id}:{full_name.lower()}".encode()).hexdigest()
         github_repo_id = int(digest[:12], 16)
-
-    installation_id = (
-        payload.github_installation_id
-        if payload.github_installation_id is not None
-        else (org.github_installation_id or 0)
+    is_private = (
+        access.is_private if access.is_private is not None else payload.is_private
     )
 
     try:
         created = await repo_repo.create(
             org_id=org.id,
             github_repo_id=github_repo_id,
-            github_installation_id=installation_id,
+            github_installation_id=access.installation_id,
             name=repo_name,
             full_name=full_name,
             default_branch=payload.default_branch.strip() or "main",
-            is_private=payload.is_private,
+            is_private=is_private,
         )
     except ConflictError as exc:
         raise HTTPException(status_code=409, detail=exc.message) from exc
@@ -234,6 +255,7 @@ async def connect_repository(
             "full_name": created.full_name,
             "default_branch": created.default_branch,
             "is_private": created.is_private,
+            "github_access_verified": access.verified,
         },
     )
     await db.commit()

@@ -169,7 +169,7 @@ class RunPRReviewUseCase:
             await self._pr_review_repo.update_status(review_id, status="analyzing")
 
             token = await self._github_gateway.get_installation_token(
-                repo.github_installation_id
+                repo.github_installation_id, repository=repo.full_name
             )
             diff_text = await self._github_gateway.get_pull_request_diff(
                 repo.full_name, review.pr_number, token
@@ -270,7 +270,9 @@ class RunPRReviewUseCase:
             )
 
             write_token = await self._github_gateway.get_installation_token(
-                repo.github_installation_id, write_access=True
+                repo.github_installation_id,
+                write_access=True,
+                repository=repo.full_name,
             )
             pub_result = await self._review_publisher.publish(
                 repo_full_name=repo.full_name,
